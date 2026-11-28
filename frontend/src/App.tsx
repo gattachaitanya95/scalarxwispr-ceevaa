@@ -76,6 +76,16 @@ export default function App() {
     void refreshHistory();
   }, [refresh, refreshHistory]);
 
+  // Backend still starting (e.g. right after `docker compose up`): keep retrying instead of a dead page.
+  useEffect(() => {
+    if (!loadError) return;
+    const id = window.setInterval(() => {
+      void refresh();
+      void refreshHistory();
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [loadError, refresh, refreshHistory]);
+
   const now = () => state?.clock.now ?? new Date().toISOString();
 
   const announce = useCallback(
@@ -145,15 +155,17 @@ export default function App() {
   // Keyless voice input: browser speech recognition, with echo filtering and barge-in.
   const mic = useSpeechInput({
     onInterim: (text) => {
-      if (speech.speaking && text && !isLikelyEcho(text, speech.currentText())) speech.stop(); // owner barged in
-      setInterim(speech.speaking && isLikelyEcho(text, speech.currentText()) ? "" : text);
+      const ref = speech.echoText();
+      const echo = !!ref && isLikelyEcho(text, ref);
+      if (speech.speaking && text && !echo) speech.stop(); // owner barged in
+      setInterim(echo ? "" : text);
     },
     onFinal: (text) => {
       setInterim("");
-      if (speech.speaking) {
-        if (isLikelyEcho(text, speech.currentText())) return; // our own voice through the speakers
-        speech.stop();
-      }
+      // Ceevaa's own words coming back through the speakers, during her reply or just after it.
+      const ref = speech.echoText();
+      if (ref && isLikelyEcho(text, ref)) return;
+      if (speech.speaking) speech.stop();
       if (busyRef.current) return;
       void run(text, { message: text });
     },
@@ -236,7 +248,7 @@ export default function App() {
   if (!state || !voice) {
     return (
       <div className="grid h-full place-items-center p-6 text-center text-sm text-muted">
-        {loadError ? `Cannot reach the Ceevaa backend: ${loadError}` : "Loading Sweet Crumbs Bakery…"}
+        {loadError ? `Ceevaa backend is starting (${loadError}). Retrying…` : "Loading Sweet Crumbs Bakery…"}
       </div>
     );
   }

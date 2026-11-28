@@ -58,3 +58,34 @@ describe("micTapAction", async () => {
     expect(micTapAction({ supported: false, active: false })).toBe("type");
   });
 });
+
+describe("echoReference (tail window after speech)", async () => {
+  const { echoReference, ECHO_TAIL_MS } = await import("./mic");
+  const reply = "Ho gaya. 200 g butter use record kar diya, ab stock 2.2 kg hai.";
+  it("drops 'Ho Gaya' heard just after the reply ended (the reported bug)", () => {
+    const ref = echoReference({ text: reply, speaking: false, endedAt: 10_000 }, 10_800);
+    expect(isLikelyEcho("Ho Gaya.", ref)).toBe(true);
+  });
+  it("stops filtering after the tail, so the owner can say anything", () => {
+    expect(echoReference({ text: reply, speaking: false, endedAt: 10_000 }, 10_000 + ECHO_TAIL_MS + 1)).toBe("");
+  });
+  it("compares against the live text while speaking", () => {
+    expect(echoReference({ text: reply, speaking: true, endedAt: null }, 0)).toBe(reply);
+  });
+});
+
+describe("isLikelyEcho: contiguous-run rule (field bug: answers to the read-back were dropped)", () => {
+  const readback = "200 g butter cake order ke liye use hua, record kar doon? Stock 2.4 kg se 2.2 kg ho jayega. Confirm karein (haan / nahi).";
+  const confirmed = "Ho gaya. 200 g butter use record kar diya, ab stock 2.2 kg hai. Pichhle 8 Sunday ko cupcake ki total sale average 90 rahi.";
+  it("never drops an owner's answer that only shares scattered words with the read-back", () => {
+    expect(isLikelyEcho("Haan confirm kar do", readback)).toBe(false);
+    expect(isLikelyEcho("haan", readback)).toBe(false);
+    expect(isLikelyEcho("nahi", readback)).toBe(false);
+    expect(isLikelyEcho("haan record kar do", readback)).toBe(false);
+  });
+  it("drops Ceevaa's own sentence coming back in order", () => {
+    expect(isLikelyEcho("Ho Gaya.", confirmed)).toBe(true);
+    expect(isLikelyEcho("ho gaya 200 g butter use", confirmed)).toBe(true);
+    expect(isLikelyEcho("stock 2.2 kg hai", confirmed)).toBe(true);
+  });
+});

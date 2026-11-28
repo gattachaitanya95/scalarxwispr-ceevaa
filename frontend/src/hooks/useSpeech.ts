@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { type SpokenRecord, echoReference } from "../lib/mic";
 
 const STORAGE_KEY = "ceevaa.browserVoice";
 
@@ -29,7 +30,8 @@ export function useSpeech() {
   const [enabled, setEnabled] = useState(readPref);
   const [voice, setVoice] = useState<SpeechSynthesisVoice | null>(null);
   const [speaking, setSpeaking] = useState(false);
-  const current = useRef(""); // Roman text being spoken (for echo detection)
+  // What Ceevaa said and when she stopped: the mic compares heard phrases against it (echo filter).
+  const spoken = useRef<SpokenRecord>({ text: "", speaking: false, endedAt: null });
 
   useEffect(() => {
     if (!supported) return;
@@ -44,7 +46,8 @@ export function useSpeech() {
   const stop = useCallback(() => {
     if (!supported) return;
     window.speechSynthesis.cancel();
-    current.current = "";
+    // Keep the text: the tail of what was already said can still reach the mic.
+    if (spoken.current.speaking) spoken.current = { ...spoken.current, speaking: false, endedAt: Date.now() };
     setSpeaking(false);
   }, [supported]);
 
@@ -57,10 +60,10 @@ export function useSpeech() {
       if (voice) utterance.voice = voice;
       utterance.lang = useHindi ? voice!.lang : voice?.lang ?? "en-IN";
       utterance.rate = 0.95;
-      current.current = caption;
+      spoken.current = { text: caption, speaking: true, endedAt: null };
       utterance.onstart = () => setSpeaking(true);
       utterance.onend = utterance.onerror = () => {
-        current.current = "";
+        if (spoken.current.text === caption) spoken.current = { text: caption, speaking: false, endedAt: Date.now() };
         setSpeaking(false);
       };
       window.speechSynthesis.speak(utterance);
@@ -87,7 +90,8 @@ export function useSpeech() {
     speaking,
     hindi,
     voiceName: voice?.name ?? null,
-    currentText: () => current.current,
+    /** Text a heard phrase must be compared with (while speaking and for a short tail after). */
+    echoText: () => echoReference(spoken.current, Date.now()),
     speak,
     stop,
     toggle,

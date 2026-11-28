@@ -28,22 +28,40 @@ export const MIC_LABEL: Record<MicState, { title: string; hint: string }> = {
 const words = (s: string) =>
   s
     .toLowerCase()
+    .replace(/(?<!\d)\.|\.(?!\d)/g, " ") // full stops split words; decimals like 1.2 stay intact
     .replace(/[^\p{L}\p{N}\s.]/gu, " ")
     .split(/\s+/)
-    .filter((w) => w.length > 1);
+    .filter((w) => w.length > 0);
+
+/** Length (in words) of the longest run of `heard` that appears contiguously, in order, in `spoken`. */
+export function longestSharedRun(heard: string[], spoken: string[]): number {
+  let best = 0;
+  for (let i = 0; i < heard.length; i++) {
+    for (let j = 0; j < spoken.length; j++) {
+      let k = 0;
+      while (i + k < heard.length && j + k < spoken.length && heard[i + k] === spoken[j + k]) k++;
+      if (k > best) best = k;
+    }
+  }
+  return best;
+}
 
 /**
- * True when what the mic heard is mostly Ceevaa's own reply coming back through the
- * speakers (no echo cancellation for browser speech synthesis). Real interruptions
- * use words that are not in the reply, so they get through.
+ * True when what the mic heard is Ceevaa's own reply coming back through the speakers
+ * (browsers don't echo-cancel their own speech synthesis).
+ *
+ * Echo = a contiguous run of her sentence, in order ("Ho gaya" = the start of her reply).
+ * An owner's answer only shares scattered words ("Haan confirm kar do" after
+ * "...Confirm karein (haan / nahi)"), so it is never mistaken for echo. A single shared
+ * word is never enough: "haan" must always get through.
  */
 export function isLikelyEcho(heard: string, spoken: string): boolean {
   const h = words(heard);
   if (h.length === 0) return true;
-  const replyWords = new Set(words(spoken));
-  if (replyWords.size === 0) return false;
-  const overlap = h.filter((w) => replyWords.has(w)).length / h.length;
-  return overlap >= 0.6;
+  const s = words(spoken);
+  if (s.length === 0) return false;
+  const run = longestSharedRun(h, s);
+  return run >= 2 && run / h.length >= 0.6;
 }
 
 /** Restart policy for browser speech recognition: retry quickly, but give up after a burst of failures. */
@@ -71,4 +89,23 @@ export const MIC_GAVE_UP = "Mic band ho gaya. Tap karke dobara shuru karein.";
 export function micTapAction(p: { supported: boolean; active: boolean }): "type" | "end" | "start" {
   if (!p.supported) return "type";
   return p.active ? "end" : "start";
+}
+
+/**
+ * Browsers finalise a phrase only after a pause, so Ceevaa's own words picked up by the mic
+ * can arrive just AFTER her reply finished. Keep comparing against what she said for a short tail.
+ */
+export const ECHO_TAIL_MS = 3000;
+
+export interface SpokenRecord {
+  text: string; // Roman caption of what was spoken
+  speaking: boolean;
+  endedAt: number | null;
+}
+
+/** The text to compare a heard phrase against, or "" when no echo is possible any more. */
+export function echoReference(record: SpokenRecord, now: number): string {
+  if (record.speaking) return record.text;
+  if (record.endedAt !== null && now - record.endedAt <= ECHO_TAIL_MS) return record.text;
+  return "";
 }
