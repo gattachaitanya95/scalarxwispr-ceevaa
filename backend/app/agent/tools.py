@@ -184,8 +184,15 @@ def get_business_briefing(svc: "Services", args: BriefingArgs) -> ToolResult:
     today_word = day_name(day, svc.clock.today())
     parts = []
     if b.today_orders:
-        items = join_list([counted(repo, o.product_id, o.quantity) for o in b.today_orders])
+        # Name each customer: two orders of the same size must not read like a repetition.
+        items = join_list([f"{counted(repo, o.product_id, o.quantity)} for {o.customer}" for o in b.today_orders])
         parts.append(f"You have {len(b.today_orders)} confirmed orders {today_word}: {items}.")
+        per_product: dict[str, int] = {}
+        for o in b.today_orders:
+            per_product[o.product_id] = per_product.get(o.product_id, 0) + o.quantity
+        repeated = [pid for pid in per_product if sum(1 for o in b.today_orders if o.product_id == pid) > 1]
+        if repeated:
+            parts.append("In total: " + join_list([counted(repo, pid, per_product[pid]) for pid in repeated]) + ".")
     else:
         parts.append(f"No confirmed orders {today_word}.")
     if b.tomorrow_booked:

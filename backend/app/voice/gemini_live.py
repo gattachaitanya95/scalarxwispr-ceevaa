@@ -51,6 +51,7 @@ class LiveRelay:
         self.assistant_text = ""
         self.typed_text: str | None = None
         self.system_turn = False  # current turn was triggered by an injected alert, not the owner
+        self.awaiting_reply = False  # a tool was called; Gemini speaks in a follow-up turn
 
     # ---- browser -> Gemini ------------------------------------------------------------------
     async def send_audio(self, chunk: bytes) -> None:
@@ -102,6 +103,10 @@ class LiveRelay:
             await self.send_json({"type": "transcript", "role": "assistant", "text": self.assistant_text.strip(),
                                   "final": False, "turn": self.turn})
         if getattr(sc, "turn_complete", False):
+            if self.awaiting_reply and not self.assistant_text.strip():
+                # Gemini ends a turn right after a tool call and speaks in the next one:
+                # keep it as ONE caption turn (owner words, tool chips, spoken reply together).
+                return
             await self._finish_turn()
 
     async def _handle_tool_call(self, tool_call: Any) -> None:
@@ -128,6 +133,7 @@ class LiveRelay:
                                   "source_refs": result.source_refs, "turn": self.turn})
             responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response={"result": payload}))
         if responses:
+            self.awaiting_reply = True
             await self.session.send_tool_response(function_responses=responses)
         if changed and self.on_change:
             await self.on_change("voice_tool")
@@ -154,6 +160,7 @@ class LiveRelay:
         self.owner_text = self.assistant_text = ""
         self.typed_text = None
         self.system_turn = False
+        self.awaiting_reply = False
 
 
 def live_config(svc: "Services", system_prompt: str) -> Any:

@@ -171,3 +171,25 @@ def test_typed_text_goes_to_model_and_is_logged(relay, svc):
     run(relay.handle(content(output_transcription=NS(text="Ho gaya."))))
     run(relay.handle(content(turn_complete=True)))
     assert [m["text"] for m in svc.conversations.messages(relay.conversation.id)] == ["Haan", "Ho gaya."]
+
+
+def test_tool_turn_and_spoken_reply_stay_one_caption_turn(relay, svc):
+    """Gemini sends turn_complete right after a tool call, then speaks in the next turn."""
+    run(relay.handle(content(input_transcription=NS(text="Aaj ka update batao"))))
+    run(relay.handle(tool_msg("get_business_briefing", {})))
+    run(relay.handle(content(turn_complete=True)))  # tool turn ends, nothing said yet
+    run(relay.handle(content(output_transcription=NS(text="Aaj three orders hain."))))
+    run(relay.handle(content(turn_complete=True)))
+    turns = {e["turn"] for e in relay.events if e["type"] in ("transcript", "tool")}
+    assert turns == {0}  # owner words, tool events and the reply share one turn
+    assert [e["type"] for e in relay.events].count("turn.complete") == 1
+    logged = svc.conversations.messages(relay.conversation.id)
+    assert [(m["speaker"], m["text"]) for m in logged] == [("owner", "Aaj ka update batao"),
+                                                          ("assistant", "Aaj three orders hain.")]
+
+
+def test_tomorrow_briefing_names_customers_and_totals(svc):
+    from app.agent.tools import execute
+    summary = execute(svc, "get_business_briefing", {"date": "tomorrow"}).summary
+    assert "12 cupcakes for Sneha's Birthday and 12 cupcakes for Green Valley School" in summary
+    assert "In total: 24 cupcakes." in summary
