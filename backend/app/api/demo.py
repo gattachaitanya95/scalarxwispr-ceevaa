@@ -40,7 +40,6 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
         "alerts": [a.model_dump(mode="json") for a in alerts],
         "unread_alerts": sum(1 for a in alerts if a.read_at is None),
         "pending_actions": [a.model_dump(mode="json") for a in svc.actions.list_pending()],
-        "messages": svc.messages.recent(50),
     }
 
 

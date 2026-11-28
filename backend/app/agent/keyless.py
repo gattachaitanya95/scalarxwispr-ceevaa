@@ -12,14 +12,16 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from . import hinglish
+from .quantities import parse_quantity
 from .speech import to_speech
 from .tools import ToolResult, execute
 
 if TYPE_CHECKING:
     from ..deps import Services
+    from ..storage.state import Conversation
 
 INTENTS = (
-    "briefing", "record_consumption", "confirm", "cancel", "explain_risk",
+    "ask_quantity", "briefing", "record_consumption", "confirm", "cancel", "explain_risk",
     "track_supplier", "record_receipt", "run_check",
 )
 
@@ -38,6 +40,7 @@ class ChatReply(BaseModel):
     mode: str = "keyless"
     language: str = hinglish.LANGUAGE
     speech: str = ""  # Devanagari rendering of `reply` for Hindi text-to-speech
+    awaiting: dict[str, Any] | None = None  # a question Ceevaa asked and is waiting to be answered
     tool_calls: list[ToolCallTrace] = Field(default_factory=list)
     pending_action: dict[str, Any] | None = None
     data: dict[str, Any] = Field(default_factory=dict)
@@ -87,6 +90,8 @@ def normalise(text: str) -> str:
     for hindi, roman in sorted({**DEVANAGARI_WORDS, **DEVANAGARI_INGREDIENTS}.items(), key=lambda kv: -len(kv[0])):
         out = out.replace(hindi, f" {roman} ")
     return re.sub(r"\s+", " ", out).strip()
+
+
 QTY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|kgs|kilo|kilos|g|gm|gms|gram|grams)\b")
 YES = re.compile(r"^\s*(yes|yeah|yep|haan|haa|han|ha|ji|ji haan|confirm|confirmed|ok|okay|theek hai|thik hai|sure|avunu)\b")
 NO = re.compile(r"^\s*(no|nope|nahi|nahin|nako|cancel|mat|vaddu)\b")
@@ -106,6 +111,9 @@ def usage_reason(t: str) -> str:
     return next((reason for pattern, reason in REASONS if re.search(pattern, t)), "production")
 
 
+USE_WORDS = r"\b(use|used|hua|hui|laga|lag gaya|lagi|consume|consumed|khatam|kharch|ayyindi)\b"
+
+
 def detect(text: str) -> tuple[str | None, dict[str, Any]]:
     t = normalise(text).lower().strip()
     if YES.match(t):
@@ -122,11 +130,14 @@ def detect(text: str) -> tuple[str | None, dict[str, Any]]:
         return "track_supplier", args
     if re.search(r"\b(arrived|received|delivered|aa gaya|aagaya|aaya|vachindi)\b", t):
         return "record_receipt", {}
-    qty = QTY.search(t)
-    if qty and (ingredient or "use" in t or "used" in t):
-        unit = "kg" if qty.group(2).startswith("k") else "g"
+    qty = parse_quantity(t)
+    used = re.search(USE_WORDS, t)
+    if qty and (ingredient or used):
         return "record_consumption", {"ingredient_id": ingredient or "butter",
-                                      "quantity": float(qty.group(1)), "unit": unit, "reason": usage_reason(t)}
+                                      "quantity": qty[0], "unit": qty[1], "reason": usage_reason(t)}
+    if ingredient and used:
+        # Stock use without an amount (often a misheard number): ask instead of guessing.
+        return "ask_quantity", {"ingredient_id": ingredient, "reason": usage_reason(t)}
     if re.search(r"\b(check|status)\b", t) and re.search(r"\b(commit|monitor|delivery|alert|supplier)", t):
         return "run_check", {}
     if re.search(r"\b(why|kyun|kyon|worry|explain|forecast|risk|booked|short)\b", t):
@@ -148,11 +159,19 @@ def _first_open_purchase(svc: "Services", ingredient_id: str | None = None) -> s
     return open_pos[0].id if open_pos else None
 
 
-def _target_action(svc: "Services", args: dict[str, Any]) -> str | None:
+def _target_action(svc: "Services", args: dict[str, Any], conversation_id: str | None) -> str | None:
+    """An explicit id (tapped chip), else the latest open proposal in THIS conversation."""
     if args.get("pending_action_id"):
         return args["pending_action_id"]
-    latest = svc.actions.latest_pending()
+    latest = svc.actions.latest_pending(conversation_id)
     return latest.id if latest else None
+
+
+def _resolve_failed(summary: str) -> str:
+    """Owner-facing text for a confirm/cancel that could not happen."""
+    if any(word in summary for word in ("expired", "cancelled", "No such pending action")):
+        return hinglish.EXPIRED
+    return hinglish.failed(summary)
 
 
 def _propose(turn: Turn, name: str, **call_args: Any) -> tuple[str, dict[str, Any] | None]:
@@ -163,16 +182,37 @@ def _propose(turn: Turn, name: str, **call_args: Any) -> tuple[str, dict[str, An
     return text, _pending_payload(result, text)
 
 
-def handle(svc: "Services", intent: str | None, args: dict[str, Any], text: str | None = None) -> ChatReply:
+def handle(
+    svc: "Services",
+    intent: str | None,
+    args: dict[str, Any],
+    text: str | None = None,
+    conversation: "Conversation | None" = None,
+) -> ChatReply:
+    awaiting = conversation.awaiting if conversation else None
+    conversation_id = conversation.id if conversation else None
     if intent is None and text:
         intent, detected = detect(text)
         args = {**detected, **args}
+        # Answering Ceevaa's question: "1.2 kilo" completes the stock update it asked about.
+        if awaiting and awaiting.get("intent") == "record_consumption" and intent in (None, "record_consumption"):
+            quantity = parse_quantity(normalise(text))
+            if quantity:
+                intent = "record_consumption"
+                args = {"ingredient_id": awaiting["ingredient_id"], "reason": awaiting["reason"],
+                        "quantity": quantity[0], "unit": quantity[1], **{k: v for k, v in args.items()
+                                                                          if k not in ("ingredient_id", "reason")}}
     turn = Turn(svc)
     repo = svc.repo
     pending = None
+    next_awaiting: dict[str, Any] | None = None
     reply: str
 
-    if intent == "briefing":
+    if intent == "ask_quantity":
+        reply = hinglish.ask_quantity(repo, args["ingredient_id"])
+        next_awaiting = {"intent": "record_consumption", "ingredient_id": args["ingredient_id"],
+                         "reason": args.get("reason", "production")}
+    elif intent == "briefing":
         result = turn.run("get_business_briefing")
         reply = hinglish.briefing(repo, result.data) if result.ok else hinglish.failed(result.summary)
     elif intent == "record_consumption":
@@ -191,14 +231,14 @@ def handle(svc: "Services", intent: str | None, args: dict[str, Any], text: str 
             extra = {"quantity": args["quantity"], "unit": args.get("unit", "g")} if args.get("quantity") else {}
             reply, pending = _propose(turn, "propose_purchase_receipt", purchase_id=po, **extra)
     elif intent == "confirm":
-        action_id = _target_action(svc, args)
+        action_id = _target_action(svc, args, conversation_id)
         if not action_id:
             reply = hinglish.NOTHING_PENDING
         else:
             result = turn.run("confirm_pending_action", pending_action_id=action_id)
-            reply = hinglish.confirmed(repo, result.data) if result.ok else hinglish.failed(result.summary)
+            reply = hinglish.confirmed(repo, result.data) if result.ok else _resolve_failed(result.summary)
     elif intent == "cancel":
-        action_id = _target_action(svc, args)
+        action_id = _target_action(svc, args, conversation_id)
         if not action_id:
             reply = hinglish.NOTHING_PENDING
         else:
@@ -220,4 +260,5 @@ def handle(svc: "Services", intent: str | None, args: dict[str, Any], text: str 
     else:
         intent = None
         reply = hinglish.UNSUPPORTED
-    return ChatReply(reply=reply, speech=to_speech(reply), intent=intent, tool_calls=turn.calls, pending_action=pending)
+    return ChatReply(reply=reply, speech=to_speech(reply), intent=intent, tool_calls=turn.calls,
+                     pending_action=pending, awaiting=next_awaiting)

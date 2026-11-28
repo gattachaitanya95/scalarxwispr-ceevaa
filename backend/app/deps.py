@@ -16,7 +16,7 @@ from .monitoring.publisher import EventHub
 from .storage.actions import PendingActions
 from .storage.db import ASSISTANT_TABLES, Database
 from .storage.seed import anchor_date, ensure_seeded, load_seed
-from .storage.state import Alerts, Commitments, DemoClock, Messages, real_now
+from .storage.state import Alerts, Commitments, Conversation, Conversations, DemoClock, Messages, real_now
 
 
 @dataclass
@@ -28,7 +28,21 @@ class Services:
     commitments: Commitments
     alerts: Alerts
     messages: Messages
+    conversations: Conversations
     hub: EventHub = field(default_factory=EventHub)
+
+    def resolve_conversation(self, requested_id: str | None) -> tuple[Conversation, bool]:
+        """Continue the requested conversation (even an old one: that's resume) or start a new one.
+
+        Starting a new conversation expires every open proposal, so a "haan" here can never
+        confirm a change that was proposed in a different conversation.
+        """
+        if requested_id:
+            existing = self.conversations.get(requested_id)
+            if existing:
+                return existing, False
+        self.actions.expire_all()
+        return self.conversations.create(self.clock.now_fn()), True
 
     def reset_demo(self) -> None:
         """Restore seed data for today's real date and clear assistant state (sandbox reset)."""
@@ -71,6 +85,7 @@ def build_services(
         commitments=Commitments(db),
         alerts=Alerts(db),
         messages=Messages(db),
+        conversations=Conversations(db),
     )
 
 

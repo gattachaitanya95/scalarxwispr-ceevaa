@@ -88,8 +88,9 @@ def test_cannot_watch_received_purchase(svc):
 
 
 def test_alert_is_logged_in_conversation_history(svc):
+    conv = svc.conversations.create(svc.clock.now_fn())  # someone is talking right now
     consume_and_watch(svc)
     svc.clock.set(datetime(2026, 12, 1, 18, 10, tzinfo=IST))
     alert = check_due_commitments(svc).alerts[0]
-    logged = [m for m in svc.messages.recent() if m["speaker"] == "alert"]
+    logged = [m for m in svc.conversations.messages(conv.id) if m["speaker"] == "alert"]
     assert len(logged) == 1 and logged[0]["source_refs"] == [f"alert:{alert.id}"]

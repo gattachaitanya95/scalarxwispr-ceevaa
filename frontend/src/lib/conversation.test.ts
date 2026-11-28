@@ -11,6 +11,10 @@ const reply = (over: Partial<ChatResponse> = {}): ChatResponse => ({
   pending_action: null,
   source_refs: [],
   alerts: [],
+  conversation_id: "CNV-test",
+  conversation_created: false,
+  waiting_alerts: [],
+  awaiting: null,
   ...over,
 });
 
@@ -62,22 +66,34 @@ describe("conversationReducer", () => {
     expect(s.turns[0].severity).toBe("warning");
   });
 
-  it("hydrates history once and never clobbers a live conversation", () => {
+  it("loads a conversation from history in insertion order, replacing the session", () => {
     const messages = [
       { id: 1, speaker: "owner" as const, text: "hi", created_at: AT, source_refs: [] },
       { id: 2, speaker: "alert" as const, text: alert.message, created_at: AT, source_refs: ["alert:7"] },
       { id: 3, speaker: "assistant" as const, text: "namaste", created_at: AT, source_refs: ["orders:ORD-1"] },
     ];
-    let s = conversationReducer(initialConversation, { type: "hydrate", messages, alerts: [alert] });
+    let s = conversationReducer(initialConversation, { type: "load", messages, alerts: [alert] });
     // insertion order is preserved even though every timestamp is identical
     expect(s.turns.map((t) => t.role)).toEqual(["owner", "alert", "assistant"]);
     expect(s.turns[1].severity).toBe("warning");
-    s = conversationReducer(s, { type: "hydrate", messages: [], alerts: [] });
-    expect(s.turns).toHaveLength(3);
+    s = conversationReducer(s, { type: "load", messages: messages.slice(0, 1), alerts: [] });
+    expect(s.turns).toHaveLength(1);
   });
 
   it("clear resets to the initial state", () => {
     const s = conversationReducer({ turns: [], busy: true }, { type: "clear" });
     expect(s).toEqual(initialConversation);
+  });
+});
+
+describe("needsNewConversation", async () => {
+  const { needsNewConversation } = await import("./conversation");
+  const now = Date.parse("2026-11-28T19:00:00+05:30");
+  it("starts a new conversation with no history, after 30 min idle, or on a new day", () => {
+    expect(needsNewConversation(null, now)).toBe(true);
+    expect(needsNewConversation("2026-11-28T18:45:00+05:30", now)).toBe(false);
+    expect(needsNewConversation("2026-11-28T18:25:00+05:30", now)).toBe(true);
+    const justAfterMidnight = Date.parse("2026-11-29T00:05:00+05:30");
+    expect(needsNewConversation("2026-11-28T23:55:00+05:30", justAfterMidnight)).toBe(true);
   });
 });

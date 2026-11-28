@@ -11,8 +11,27 @@ interface Props {
   speechSupported: boolean;
   speechOn: boolean;
   sidebarOpen: boolean;
+  historyOpen: boolean;
   onToggleSpeech: () => void;
   onToggleSidebar: () => void;
+  onToggleHistory: () => void;
+  onNewConversation: () => void;
+}
+
+function HistoryIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
+      <path d="M4 6h16M4 12h16M4 18h10" />
+    </svg>
+  );
+}
+
+function NewIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
+      <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
 }
 
 function PanelIcon() {
@@ -29,6 +48,14 @@ export function Header(p: Props) {
   return (
     <header className="flex items-center justify-between gap-3 px-4 py-3">
       <div className="flex min-w-0 items-center gap-2">
+        <button onClick={p.onToggleHistory} aria-expanded={p.historyOpen} title="Conversation history"
+          className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl hover:bg-surface-2 ${p.historyOpen ? "bg-surface-2 text-ink" : "text-muted"}`}>
+          <HistoryIcon />
+        </button>
+        <button onClick={p.onNewConversation} title="New conversation"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-muted hover:bg-surface-2 hover:text-ink">
+          <NewIcon />
+        </button>
         <LogoMark size={30} />
         <div className="min-w-0 leading-tight">
           <div className="font-bold tracking-tight">Ceevaa</div>

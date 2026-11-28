@@ -163,7 +163,10 @@ def check_due_commitments(svc: "Services", as_of: datetime | None = None) -> Che
         svc.commitments.resolve(commitment.id, "alerted", as_of)
         if alert is not None:
             report.alerts.append(alert)
-            # Also log it in the conversation so history replays in true order on the next visit.
-            svc.messages.add("keyless", "alert", alert.message, "alert", as_of, hinglish.LANGUAGE,
-                             [f"alert:{alert.id}"])
+            # Log it in the conversation that is active right now (if any), so its history replays in
+            # true order. Otherwise it waits in the inbox and opens the next conversation.
+            active = svc.conversations.latest_active(svc.clock.now_fn())
+            if active:
+                svc.messages.add(active.id, "alert", alert.message, "alert", as_of, hinglish.LANGUAGE,
+                                 [f"alert:{alert.id}"])
     return report

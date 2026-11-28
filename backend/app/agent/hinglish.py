@@ -160,11 +160,15 @@ def cancelled(was_pending: bool) -> str:
 
 
 NOTHING_PENDING = "Abhi koi change confirm hone ke liye pending nahi hai."
+EXPIRED = "Yeh change expire ho chuka hai, kuch nahi badla. Dobara boliye toh phir se confirm karenge."
+
+
+def ask_quantity(repo: "BusinessRepository", ingredient_id: str) -> str:
+    return f"Kitna {ingredient_name(repo, ingredient_id)} use hua? Jaise '1.2 kilo' ya '200 gram' boliye."
 NO_OPEN_PURCHASE = "Abhi koi open purchase nahi hai."
 UNSUPPORTED = (
-    "No-key demo mode mein sirf guided actions available hain: morning briefing, butter use record karna, "
-    "kal ka risk samajhna, supplier delivery track karna aur monitoring check. Hindi ya English mein free "
-    "conversation ke liye Gemini API key add karein."
+    "Yeh abhi samajh nahi aaya. Aise boliye: 'Aaj ka business update' ya '1.2 kilo butter use hua'. "
+    "Free conversation ke liye Gemini key chahiye."
 )
 
 

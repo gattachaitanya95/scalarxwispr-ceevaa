@@ -29,7 +29,8 @@ WORDS: dict[str, str] = {
     "karti": "करती", "karta": "करता", "milega": "मिलेगा", "kya": "क्या", "intezaam": "इंतज़ाम",
     "karna": "करना", "padega": "पड़ेगा", "poore": "पूरे", "honge": "होंगे", "saare": "सारे", "hogi": "होगी",
     "aayi": "आई", "chal": "चल", "par": "पर", "neeche": "नीचे", "badhegi": "बढ़ेगी", "samajhna": "समझना",
-    "jo": "जो", "ye": "ये", "wala": "वाला", "aaya": "आया", "lagbhag": "लगभग", "hone": "होने", "ya": "या",
+    "jo": "जो", "ye": "ये", "wala": "वाला", "aaya": "आया", "lagbhag": "लगभग", "kitna": "कितना", "jaise": "जैसे", "boliye": "बोलिए", "kilo": "किलो", "gram": "ग्राम",
+    "expire": "एक्सपायर", "karenge": "करेंगे", "samajh": "समझ", "business": "बिज़नेस", "update": "अपडेट", "aise": "ऐसे", "chahiye": "चाहिए", "hone": "होने", "ya": "या",
     # English loanwords as spoken in Hindi
     "confirmed": "कन्फ़र्म्ड", "confirm": "कन्फ़र्म", "orders": "ऑर्डर्स", "order": "ऑर्डर",
     "booked": "बुक्ड", "stock": "स्टॉक", "delivery": "डिलीवरी", "record": "रिकॉर्ड", "use": "यूज़",

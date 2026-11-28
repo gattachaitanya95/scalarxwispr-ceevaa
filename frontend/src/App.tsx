@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { AlertList } from "./components/AlertInbox";
 import { BusinessPanel } from "./components/BusinessPanel";
 import { Composer } from "./components/Composer";
+import { ConversationList } from "./components/ConversationList";
 import { GuidedActions, type GuidedStep } from "./components/GuidedActions";
 import { Header } from "./components/Header";
 import { KeyIcon } from "./components/Icons";
@@ -11,16 +12,36 @@ import { Sidebar, type SidebarTab } from "./components/Sidebar";
 import { type AppEvent, useEvents } from "./hooks/useEvents";
 import { useSpeech } from "./hooks/useSpeech";
 import { useSpeechInput } from "./hooks/useSpeechInput";
-import { type Alert, ApiError, type ClockResult, type DemoState, type Intent, api } from "./lib/api";
-import { conversationReducer, initialConversation } from "./lib/conversation";
+import {
+  type Alert,
+  ApiError,
+  type ClockResult,
+  type ConversationSummary,
+  type DemoState,
+  type Intent,
+  api,
+} from "./lib/api";
+import { conversationReducer, initialConversation, needsNewConversation } from "./lib/conversation";
 import { isLikelyEcho, micState } from "./lib/mic";
 
 const WIDE = "(min-width: 1024px)";
+const isWide = () => window.matchMedia(WIDE).matches;
+
+/** The conversation the session belongs to. `explicit` = opened from history (resume, never auto-split). */
+interface CurrentConversation {
+  id: string;
+  lastActivity: string;
+  explicit: boolean;
+  past: boolean;
+}
 
 export default function App() {
   const [state, setState] = useState<DemoState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [conv, dispatch] = useReducer(conversationReducer, initialConversation);
+  const [current, setCurrent] = useState<CurrentConversation | null>(null); // page load = fresh session
+  const [history, setHistory] = useState<ConversationSummary[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [completed, setCompleted] = useState<Set<string>>(new Set());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [tab, setTab] = useState<SidebarTab>("overview");
@@ -28,27 +49,32 @@ export default function App() {
   const [showSources, setShowSources] = useState(false);
   const [interim, setInterim] = useState("");
   const speech = useSpeech();
-  const hydrated = useRef(false);
   const busyRef = useRef(false);
   busyRef.current = conv.busy;
+  const currentRef = useRef(current);
+  currentRef.current = current;
 
   const refresh = useCallback(async () => {
     try {
-      const next = await api.state();
-      setState(next);
+      setState(await api.state());
       setLoadError(null);
-      if (!hydrated.current) {
-        hydrated.current = true;
-        dispatch({ type: "hydrate", messages: next.messages, alerts: next.alerts });
-      }
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "Backend unavailable");
     }
   }, []);
 
+  const refreshHistory = useCallback(async () => {
+    try {
+      setHistory(await api.conversations());
+    } catch {
+      /* history is non-critical */
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    void refreshHistory();
+  }, [refresh, refreshHistory]);
 
   const now = () => state?.clock.now ?? new Date().toISOString();
 
@@ -63,21 +89,48 @@ export default function App() {
   const link = useEvents((event: AppEvent) => {
     if (event.type === "alert.created") announce(event.alert);
     if (event.type === "state.changed" || event.type === "clock.changed" || event.type === "alert.created") void refresh();
+    if (event.type === "conversations.changed") void refreshHistory();
   });
+
+  const startFresh = useCallback(() => {
+    speech.stop();
+    dispatch({ type: "clear" });
+    setCurrent(null);
+  }, [speech]);
 
   const run = useCallback(
     async (ownerText: string, body: { message?: string; intent?: Intent; args?: Record<string, unknown> }) => {
+      // Continue the current conversation unless it went stale (30 min idle / new day).
+      // A conversation opened from history is resumed explicitly, so it never auto-splits.
+      const c = currentRef.current;
+      const keep = c && (c.explicit || !needsNewConversation(c.lastActivity, Date.now()));
+      if (c && !keep) dispatch({ type: "clear" });
+
       dispatch({ type: "owner", text: ownerText, at: now() });
       dispatch({ type: "busy", busy: true });
       speech.stop();
       try {
-        const response = await api.chat(body);
+        const response = await api.chat({ ...body, conversation_id: keep ? c!.id : undefined, resume: !!(keep && c!.past) });
+        for (const alert of response.waiting_alerts ?? []) dispatch({ type: "alert", alert });
         dispatch({ type: "reply", response, at: now() });
-        const confirm = response.tool_calls.find((c) => c.name === "confirm_pending_action");
-        const cancel = response.tool_calls.find((c) => c.name === "cancel_pending_action");
+        const confirm = response.tool_calls.find((t) => t.name === "confirm_pending_action");
+        const cancel = response.tool_calls.find((t) => t.name === "cancel_pending_action");
         if (confirm?.ok) dispatch({ type: "resolve", pendingId: String(confirm.args.pending_action_id), status: "confirmed" });
         if (cancel?.ok) dispatch({ type: "resolve", pendingId: String(cancel.args.pending_action_id), status: "cancelled" });
-        speech.speak(response.reply, response.speech);
+
+        // Waiting alerts are spoken first, then the reply.
+        const waiting = response.waiting_alerts ?? [];
+        speech.speak(
+          [...waiting.map((a) => a.message), response.reply].join(" "),
+          [...waiting.map((a) => (a.data?.speech as string | undefined) ?? a.message), response.speech].join(" "),
+        );
+        setCurrent({
+          id: response.conversation_id,
+          lastActivity: new Date().toISOString(),
+          explicit: !!(keep && c!.explicit),
+          past: false,
+        });
+        void refreshHistory();
       } catch (e) {
         dispatch({ type: "error", text: e instanceof ApiError ? e.message : "Ceevaa se connect nahi ho paaya. Backend chal raha hai?", at: now() });
       } finally {
@@ -86,7 +139,7 @@ export default function App() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [speech, refresh, state?.clock.now],
+    [speech, refresh, refreshHistory, state?.clock.now],
   );
 
   // Keyless voice input: browser speech recognition, with echo filtering and barge-in.
@@ -107,7 +160,13 @@ export default function App() {
   });
 
   const voice = state?.capabilities.voice;
-  const mState = micState({ supported: mic.supported, active: mic.active, busy: conv.busy, speaking: speech.speaking });
+  const mState = micState({
+    supported: mic.supported,
+    active: mic.active,
+    listening: mic.listening,
+    busy: conv.busy,
+    speaking: speech.speaking,
+  });
 
   const onMic = () => {
     if (!mic.supported) {
@@ -127,8 +186,28 @@ export default function App() {
     setSidebarOpen(true);
   };
 
+  const onNewConversation = () => {
+    startFresh();
+    setCompleted(new Set());
+    if (!isWide()) setHistoryOpen(false);
+  };
+
+  const onSelectConversation = async (id: string) => {
+    if (!state) return;
+    try {
+      const messages = await api.conversationMessages(id);
+      speech.stop();
+      dispatch({ type: "load", messages, alerts: state.alerts });
+      const summary = history.find((h) => h.id === id);
+      setCurrent({ id, lastActivity: summary?.last_activity_at ?? new Date().toISOString(), explicit: true, past: true });
+      if (!isWide()) setHistoryOpen(false);
+    } catch (e) {
+      dispatch({ type: "error", text: e instanceof Error ? e.message : "Baatcheet load nahi hui", at: now() });
+    }
+  };
+
   const onStep = async (step: GuidedStep) => {
-    if (!window.matchMedia(WIDE).matches) setSidebarOpen(false);
+    if (!isWide()) setSidebarOpen(false);
     await run(step.message, { intent: step.intent, args: step.args, message: step.message });
     setCompleted((done) => new Set(done).add(step.key));
   };
@@ -137,7 +216,7 @@ export default function App() {
     try {
       const result = await action();
       result.check?.alerts.forEach(announce);
-      if (!window.matchMedia(WIDE).matches) setSidebarOpen(false);
+      if (!isWide()) setSidebarOpen(false);
     } catch (e) {
       dispatch({ type: "error", text: e instanceof Error ? e.message : "Clock change failed", at: now() });
     }
@@ -145,12 +224,12 @@ export default function App() {
   };
 
   const onReset = async () => {
-    speech.stop();
     mic.stop();
     await api.reset();
-    dispatch({ type: "clear" });
+    startFresh();
     setCompleted(new Set());
     void refresh();
+    void refreshHistory();
   };
 
   const readAlert = async (id: number) => {
@@ -173,6 +252,15 @@ export default function App() {
 
   return (
     <div className="flex min-h-full">
+      <ConversationList
+        open={historyOpen}
+        conversations={history}
+        currentId={current?.id ?? null}
+        onSelect={onSelectConversation}
+        onNew={onNewConversation}
+        onClose={() => setHistoryOpen(false)}
+      />
+
       <div className="flex h-screen min-w-0 flex-1 flex-col">
         <Header
           clockNow={state.clock.now}
@@ -182,8 +270,11 @@ export default function App() {
           speechSupported={speech.supported}
           speechOn={speech.enabled}
           sidebarOpen={sidebarOpen}
+          historyOpen={historyOpen}
           onToggleSpeech={speech.toggle}
           onToggleSidebar={() => (sidebarOpen ? setSidebarOpen(false) : openSidebar(state.unread_alerts ? "alerts" : tab))}
+          onToggleHistory={() => setHistoryOpen((o) => !o)}
+          onNewConversation={onNewConversation}
         />
 
         <main className="mx-auto flex w-full max-w-xl flex-1 flex-col overflow-hidden px-4">
@@ -191,11 +282,18 @@ export default function App() {
             <MicButton state={mState} interim={interim} modeLabel={modeLabel} compact={hasSession} onPress={onMic} />
           </div>
 
-          {mic.error && <p className="mt-2 text-center text-sm text-crit">{mic.error}</p>}
+          {mic.error && <p className="mt-2 text-center text-sm font-medium text-crit" role="alert">{mic.error}</p>}
           {!voice.configured && !hasSession && (
             <button onClick={() => openSidebar("demo")} className="mx-auto mb-4 inline-flex items-center gap-1.5 text-xs text-muted hover:text-ink">
               <KeyIcon className="h-3.5 w-3.5" /> No AI key: browser voice demo. Story prompts are in the sidebar.
             </button>
+          )}
+
+          {current?.past && (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">
+              <span>Purani baatcheet · bolne par yahin aage badhegi</span>
+              <button className="font-semibold text-accent hover:underline" onClick={onNewConversation}>New conversation</button>
+            </div>
           )}
 
           {hasSession && (

@@ -192,3 +192,92 @@ class Messages:
             item["source_refs"] = json.loads(item["source_refs"])
             out.append(item)
         return out
+
+
+# ---- conversations -------------------------------------------------------------------------
+IDLE_LIMIT = timedelta(minutes=30)
+TITLE_MAX = 48
+
+
+class Conversation(BaseModel):
+    id: str
+    started_at: datetime
+    last_activity_at: datetime
+    title: str | None
+    awaiting: dict | None = None
+    message_count: int = 0
+
+
+def _conversation(row) -> Conversation:
+    values = dict(row)
+    awaiting = values.pop("awaiting_json", None)
+    values["awaiting"] = json.loads(awaiting) if awaiting else None
+    return Conversation(**values)
+
+
+def make_title(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= TITLE_MAX else text[: TITLE_MAX - 1].rstrip() + "…"
+
+
+class Conversations:
+    """Separate transcripts; business data stays shared. Timestamps are real wall-clock time
+    (a developer time jump must not split a conversation)."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def create(self, now: datetime) -> Conversation:
+        cid = f"CNV-{uuid.uuid4().hex[:10]}"
+        self.db.execute(
+            "INSERT INTO conversations (id, started_at, last_activity_at) VALUES (?, ?, ?)",
+            (cid, now.isoformat(), now.isoformat()),
+        )
+        return self.get(cid)  # type: ignore[return-value]
+
+    def get(self, cid: str) -> Conversation | None:
+        row = self.db.one(
+            "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = c.id) AS message_count "
+            "FROM conversations c WHERE c.id = ?",
+            (cid,),
+        )
+        return _conversation(row) if row else None
+
+    def list(self, limit: int = 50) -> list[Conversation]:
+        rows = self.db.query(
+            "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = c.id) AS message_count "
+            "FROM conversations c ORDER BY c.last_activity_at DESC LIMIT ?",
+            (limit,),
+        )
+        return [_conversation(r) for r in rows]
+
+    def touch(self, cid: str, now: datetime, first_text: str | None = None) -> None:
+        self.db.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (now.isoformat(), cid))
+        if first_text:
+            self.db.execute(
+                "UPDATE conversations SET title = ? WHERE id = ? AND title IS NULL", (make_title(first_text), cid)
+            )
+
+    def set_awaiting(self, cid: str, awaiting: dict | None) -> None:
+        self.db.execute(
+            "UPDATE conversations SET awaiting_json = ? WHERE id = ?",
+            (json.dumps(awaiting) if awaiting else None, cid),
+        )
+
+    def latest_active(self, now: datetime, within: timedelta = IDLE_LIMIT) -> Conversation | None:
+        row = self.db.one("SELECT id FROM conversations ORDER BY last_activity_at DESC LIMIT 1")
+        if row is None:
+            return None
+        conv = self.get(row["id"])
+        if conv and now - conv.last_activity_at <= within and conv.last_activity_at.date() == now.date():
+            return conv
+        return None
+
+    def messages(self, cid: str) -> list[dict]:
+        rows = self.db.query("SELECT * FROM messages WHERE session_id = ? ORDER BY id", (cid,))
+        out = []
+        for r in rows:
+            item = dict(r)
+            item["source_refs"] = json.loads(item["source_refs"])
+            out.append(item)
+        return out

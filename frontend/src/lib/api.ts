@@ -110,7 +110,14 @@ export interface DemoState {
   commitments: Commitment[];
   alerts: Alert[];
   unread_alerts: number;
-  messages: StoredMessage[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  started_at: string;
+  last_activity_at: string;
+  title: string | null;
+  message_count: number;
 }
 
 export interface ToolCall {
@@ -131,6 +138,11 @@ export interface ChatResponse {
   pending_action: { id: string; readback: string; expires_at: string } | null;
   source_refs: string[];
   alerts: Alert[];
+  conversation_id: string;
+  conversation_created: boolean;
+  /** Unread alerts that fired while nobody was talking; they open a new conversation. */
+  waiting_alerts: Alert[];
+  awaiting: Record<string, unknown> | null;
 }
 
 export type Intent =
@@ -173,8 +185,10 @@ const post = <T>(path: string, body?: unknown) =>
 
 export const api = {
   state: () => request<DemoState>("/api/demo/state"),
-  chat: (body: { message?: string; intent?: Intent; args?: Record<string, unknown> }) =>
+  chat: (body: { message?: string; intent?: Intent; args?: Record<string, unknown>; conversation_id?: string; resume?: boolean }) =>
     post<ChatResponse>("/api/chat", body),
+  conversations: () => request<ConversationSummary[]>("/api/conversations"),
+  conversationMessages: (id: string) => request<StoredMessage[]>(`/api/conversations/${id}/messages`),
   advanceClock: (minutes: number) => post<ClockResult>("/api/demo/clock", { advance_minutes: minutes }),
   jumpPastDeadline: () => post<ClockResult>("/api/demo/clock", { past_deadline: true }),
   reset: () => post<{ ok: boolean }>("/api/demo/reset"),

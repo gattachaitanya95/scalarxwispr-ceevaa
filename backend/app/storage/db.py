@@ -52,7 +52,11 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_actions (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, readback TEXT NOT NULL,
     status TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-    resolved_at TEXT, result TEXT
+    resolved_at TEXT, result TEXT, conversation_id TEXT
+);
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY, started_at TEXT NOT NULL, last_activity_at TEXT NOT NULL,
+    title TEXT, awaiting_json TEXT
 );
 CREATE TABLE IF NOT EXISTS commitments (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, purchase_id TEXT NOT NULL, supplier_name TEXT NOT NULL,
@@ -75,7 +79,10 @@ CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NUL
 # Tables restored from CSV on reset (business data + their audit log).
 BUSINESS_TABLES = ("inventory_movements", "sales_history", "purchases", "orders", "recipes", "ingredients", "products")
 # Assistant state cleared on demo reset (preferences survive).
-ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages")
+ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages", "conversations")
+
+# Columns added after the first release; existing Docker volumes are migrated in place.
+MIGRATIONS = (("pending_actions", "conversation_id", "TEXT"),)
 
 
 class Database:
@@ -92,6 +99,13 @@ class Database:
         if path != ":memory:":
             self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        for table, column, sql_type in MIGRATIONS:
+            columns = {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+            if column not in columns:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
 
     def query(self, sql: str, params: tuple | dict = ()) -> list[sqlite3.Row]:
         with self.lock:

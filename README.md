@@ -23,6 +23,17 @@ Open **http://localhost:3000** in **Chrome or Edge**. No `.env` file and no API 
 Voice-first: one big mic, and the session captions below it. Everything else (tomorrow's outlook, stock,
 deliveries, alerts, demo controls) is in the **sidebar** (top-right button, with the unread-alert badge).
 
+## Conversations
+
+Business data (stock, watches, alerts) is shared; transcripts are separate conversations, listed in the
+left **history** panel (grouped Aaj / Kal / Purani, titled by your first sentence).
+
+- A new conversation starts on page load or refresh, after 30 minutes of silence, on a new day, or with
+  **New conversation**. It is created on your first words, so empty ones never appear.
+- Opening a past conversation shows it read-only; speaking continues it, but any unconfirmed change from it
+  has expired (a “haan” can never confirm something proposed in another conversation).
+- Alerts that fire while nobody is talking wait in the inbox and open the next conversation.
+
 ## Try the story (keyless, about 2 minutes)
 
 Tap the mic and speak, use **Type instead**, or tap the **Story prompts** in sidebar → Demo.
@@ -89,7 +100,7 @@ Design rules the code enforces:
 ## Tests
 
 ```bash
-docker compose exec backend pytest -v      # 72 backend tests: rules, tools, monitoring, API story, real date, Hindi speech
+docker compose exec backend pytest -v      # 95 backend tests: rules, tools, monitoring, API story, real date, Hindi speech, conversations
 cd frontend && npm ci && npm test          # UI state + formatting (also run inside the Docker build)
 ```
 

@@ -22,7 +22,7 @@ export interface ConversationState {
 }
 
 export type ConversationAction =
-  | { type: "hydrate"; messages: StoredMessage[]; alerts: Alert[] }
+  | { type: "load"; messages: StoredMessage[]; alerts: Alert[] }
   | { type: "owner"; text: string; at: string }
   | { type: "reply"; response: ChatResponse; at: string }
   | { type: "alert"; alert: Alert }
@@ -51,9 +51,9 @@ export function alertTurn(alert: Alert): Turn {
 
 export function conversationReducer(state: ConversationState, action: ConversationAction): ConversationState {
   switch (action.type) {
-    case "hydrate": {
-      if (state.turns.length) return state; // never clobber a live conversation
-      // The server log is already in insertion order (alerts are logged as they fire), so keep it.
+    case "load": {
+      // Opening a conversation from history replaces the session. The server log is already
+      // in insertion order (alerts are logged as they fire), so keep it.
       const byId = new Map(action.alerts.map((a) => [a.id, a]));
       const turns: Turn[] = [];
       for (const m of action.messages) {
@@ -71,7 +71,7 @@ export function conversationReducer(state: ConversationState, action: Conversati
           sources: m.source_refs,
         });
       }
-      return { ...state, turns };
+      return { ...state, turns, busy: false };
     }
     case "owner":
       return { ...state, turns: [...state.turns, { id: nextId("owner"), role: "owner", text: action.text, at: action.at }] };
@@ -123,4 +123,16 @@ export function openPending(turns: Turn[]): string | null {
     if (turns[i].pending?.status === "open") return turns[i].pending!.id;
   }
   return null;
+}
+
+/** Conversations end after 30 minutes of silence or when the (India) date changes. */
+export const IDLE_LIMIT_MS = 30 * 60 * 1000;
+
+const istDate = (ms: number) => new Date(ms + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+
+export function needsNewConversation(lastActivityIso: string | null, nowMs: number): boolean {
+  if (!lastActivityIso) return true;
+  const last = Date.parse(lastActivityIso);
+  if (Number.isNaN(last)) return true;
+  return nowMs - last > IDLE_LIMIT_MS || istDate(last) !== istDate(nowMs);
 }

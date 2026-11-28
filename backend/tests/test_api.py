@@ -11,10 +11,15 @@ def client(svc):
         yield c
 
 
-def chat(client, **body):
+def chat(client, new=False, **body):
+    """One conversation per test unless new=True (mirrors the browser keeping conversation_id)."""
+    if not new and getattr(client, "conversation_id", None):
+        body.setdefault("conversation_id", client.conversation_id)
     r = client.post("/api/chat", json=body)
     assert r.status_code == 200, r.text
-    return r.json()
+    data = r.json()
+    client.conversation_id = data["conversation_id"]
+    return data
 
 
 def butter(client):
@@ -84,7 +89,7 @@ def test_free_text_hinglish(client):
 
 def test_unknown_free_text_is_honest(client):
     reply = chat(client, message="what's the weather like?")
-    assert reply["intent"] is None and "Gemini API key add karein" in reply["reply"]
+    assert reply["intent"] is None and "Gemini key chahiye" in reply["reply"]
 
 
 def test_saying_no_cancels_without_change(client):
