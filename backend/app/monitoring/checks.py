@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from ..agent import hinglish
 from ..agent.format import clock_time, grams, ingredient_name, product_name
 from ..business_data.base import BusinessDataError
 from ..business_data.models import Purchase
@@ -71,11 +72,21 @@ class CheckReport(BaseModel):
     alerts: list[Alert]
 
 
+def alert_severity(worst) -> str:
+    """critical: bookings cannot be met; warning: short of typical demand; info: no shortfall."""
+    if worst is None:
+        return "info"
+    if not worst.booked_covered:
+        return "critical"
+    return "warning" if worst.gap_now > 0 else "info"
+
+
 def _missed_delivery_alert(svc: "Services", commitment: Commitment, purchase: Purchase, as_of: datetime) -> Alert | None:
     repo = svc.repo
     target = commitment.deadline.astimezone(IST).date() + timedelta(days=1)
     assessment = assess_inventory_impact(repo, purchase.ingredient_id, target)
-    worst = max(assessment.products, key=lambda p: p.gap_now, default=None)
+    # Unmet bookings outrank a gap against typical demand.
+    worst = max(assessment.products, key=lambda p: (not p.booked_covered, p.gap_now), default=None)
 
     item = ingredient_name(repo, purchase.ingredient_id)
     partial = (
@@ -89,7 +100,12 @@ def _missed_delivery_alert(svc: "Services", commitment: Commitment, purchase: Pu
     if worst is not None:
         booked = f"{worst.booked_units} booked {product_name(repo, worst.product_id, plural=worst.booked_units != 1)}"
         if not worst.booked_covered:
-            parts.append(f"Your current stock does not cover tomorrow's {booked}.")
+            parts.append(
+                f"URGENT: current stock makes only {worst.capacity_now} of tomorrow's {booked} "
+                f"({worst.booked_shortfall} short)."
+            )
+            parts.append("If it arrives, all bookings are covered." if worst.booked_covered_if_pending_arrives
+                         else "Even if it arrives, bookings are not covered; more stock is needed.")
         elif worst.gap_now > 0:
             parts.append(
                 f"Your current stock covers tomorrow's {booked}, but could leave you around "
@@ -99,14 +115,20 @@ def _missed_delivery_alert(svc: "Services", commitment: Commitment, purchase: Pu
         else:
             parts.append(f"Current stock still covers tomorrow's typical {product_name(repo, worst.product_id)} demand.")
     parts.append("Has it arrived?")
+    # Owner-facing text is Hindi-English; the English fact sentence is kept for the AI model.
+    title, message = hinglish.missed_delivery_alert(
+        repo, commitment, purchase, worst.model_dump(mode="json") if worst else None
+    )
 
     return svc.alerts.create_once(
         alert_key=f"commitment:{commitment.id}:unconfirmed",
         commitment_id=commitment.id,
-        severity="warning" if worst is not None and worst.gap_now > 0 else "info",
-        title=f"{purchase.supplier_name} {item} delivery unconfirmed",
-        message=" ".join(parts),
+        severity=alert_severity(worst),
+        title=title,
+        message=message,
         data={
+            "message_en": " ".join(parts),
+            "language": hinglish.LANGUAGE,
             "purchase_id": purchase.id,
             "outstanding_g": purchase.outstanding_g,
             "deadline": commitment.deadline.isoformat(),

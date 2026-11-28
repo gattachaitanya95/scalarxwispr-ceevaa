@@ -22,6 +22,8 @@ class ProductImpact(BaseModel):
     capacity_if_pending_arrives: int
     binding_ingredient: str
     booked_covered: bool
+    booked_shortfall: int  # booked units that cannot be made with current stock
+    booked_covered_if_pending_arrives: bool
     gap_now: int
     gap_if_pending_arrives: int
     status: str  # ok | baseline_at_risk | bookings_at_risk
@@ -79,6 +81,8 @@ def assess_product(
         capacity_if_pending_arrives=if_arrives.units,
         binding_ingredient=now.binding_ingredient,
         booked_covered=booked_covered,
+        booked_shortfall=max(0, booked - now.units),
+        booked_covered_if_pending_arrives=if_arrives.units >= booked,
         gap_now=gap_now,
         gap_if_pending_arrives=gap_if,
         status=status,

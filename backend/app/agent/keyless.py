@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from .format import grams, ingredient_name, product_name
+from . import hinglish
 from .tools import ToolResult, execute
 
 if TYPE_CHECKING:
@@ -35,6 +35,7 @@ class ChatReply(BaseModel):
     reply: str
     intent: str | None
     mode: str = "keyless"
+    language: str = hinglish.LANGUAGE
     tool_calls: list[ToolCallTrace] = Field(default_factory=list)
     pending_action: dict[str, Any] | None = None
     data: dict[str, Any] = Field(default_factory=dict)
@@ -73,6 +74,19 @@ NO = re.compile(r"^\s*(no|nope|nahi|nahin|nako|cancel|mat|vaddu)\b")
 TIME = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|baje|ki|ke)?\b")
 
 
+REASONS = (  # most specific first
+    (r"\bbulk\b.*\bcake|\bcake\b.*\bbulk\b", "bulk cake order"),
+    (r"\bcupcakes?\b", "cupcake batch"),
+    (r"\bcookies?\b", "cookie batch"),
+    (r"\bcakes?\b", "cake order"),
+)
+
+
+def usage_reason(t: str) -> str:
+    """What the stock was used for, taken from the owner's words; 'production' when unstated."""
+    return next((reason for pattern, reason in REASONS if re.search(pattern, t)), "production")
+
+
 def detect(text: str) -> tuple[str | None, dict[str, Any]]:
     t = text.lower().strip()
     if YES.match(t):
@@ -93,7 +107,7 @@ def detect(text: str) -> tuple[str | None, dict[str, Any]]:
     if qty and (ingredient or "use" in t or "used" in t):
         unit = "kg" if qty.group(2).startswith("k") else "g"
         return "record_consumption", {"ingredient_id": ingredient or "butter",
-                                      "quantity": float(qty.group(1)), "unit": unit}
+                                      "quantity": float(qty.group(1)), "unit": unit, "reason": usage_reason(t)}
     if re.search(r"\b(check|status)\b", t) and re.search(r"\b(commit|monitor|delivery|alert|supplier)", t):
         return "run_check", {}
     if re.search(r"\b(why|kyun|kyon|worry|explain|forecast|risk|booked|short)\b", t):
@@ -104,10 +118,9 @@ def detect(text: str) -> tuple[str | None, dict[str, Any]]:
 
 
 # ---- intent handlers ------------------------------------------------------------------------
-def _pending_payload(result: ToolResult) -> dict[str, Any] | None:
+def _pending_payload(result: ToolResult, text: str) -> dict[str, Any] | None:
     if result.ok and "pending_action_id" in result.data:
-        return {"id": result.data["pending_action_id"], "readback": result.data["readback"],
-                "expires_at": result.data["expires_at"]}
+        return {"id": result.data["pending_action_id"], "readback": text, "expires_at": result.data["expires_at"]}
     return None
 
 
@@ -116,35 +129,19 @@ def _first_open_purchase(svc: "Services", ingredient_id: str | None = None) -> s
     return open_pos[0].id if open_pos else None
 
 
-def _explain_risk(svc: "Services", turn: Turn, ingredient_id: str = "butter") -> str:
-    result = turn.run("assess_inventory_impact", ingredient_id=ingredient_id)
+def _target_action(svc: "Services", args: dict[str, Any]) -> str | None:
+    if args.get("pending_action_id"):
+        return args["pending_action_id"]
+    latest = svc.actions.latest_pending()
+    return latest.id if latest else None
+
+
+def _propose(turn: Turn, name: str, **call_args: Any) -> tuple[str, dict[str, Any] | None]:
+    result = turn.run(name, **call_args)
     if not result.ok:
-        return result.summary
-    data = result.data
-    if not data["products"]:
-        return f"There is no demand signal for tomorrow that depends on {ingredient_name(svc.repo, ingredient_id)}."
-    p = max(data["products"], key=lambda x: x["gap_now"])
-    name = product_name(svc.repo, p["product_id"], plural=True)
-    samples = sorted(p["baseline"]["samples"], key=lambda s: s["date"])
-    values = ", ".join(str(s["quantity"]) for s in samples)
-    weekday = p["baseline"]["weekday"]
-    parts = []
-    if p["booked_covered"]:
-        parts.append(f"Correct: the {p['booked_units']} booked {name} are confirmed and can be fulfilled "
-                     f"(current capacity is {p['capacity_now']}).")
-    else:
-        parts.append(f"Careful: current capacity is {p['capacity_now']}, which does not cover the "
-                     f"{p['booked_units']} booked {name}.")
-    parts.append(f"The {p['baseline_units']} figure is the average of total {weekday} sales over the last "
-                 f"{len(samples)} weeks ({values}), including walk-ins and pre-orders. It is not "
-                 f"{p['baseline_units']} additional orders, and the booked {name} are already part of it.")
-    if p["gap_now"] > 0 and data["pending_g"]:
-        supplier = data["pending_purchases"][0]["supplier_name"] if data["pending_purchases"] else "the supplier"
-        parts.append(f"{supplier}'s unreceived {grams(data['pending_g'])} would bring capacity to "
-                     f"{p['capacity_if_pending_arrives']}, so extra buying may be unnecessary if that delivery arrives.")
-    elif p["gap_now"] == 0:
-        parts.append("Right now there is no gap against typical demand.")
-    return " ".join(parts)
+        return hinglish.failed(result.summary), None
+    text = hinglish.readback(turn.svc.repo, result.data)
+    return text, _pending_payload(result, text)
 
 
 def handle(svc: "Services", intent: str | None, args: dict[str, Any], text: str | None = None) -> ChatReply:
@@ -152,59 +149,56 @@ def handle(svc: "Services", intent: str | None, args: dict[str, Any], text: str 
         intent, detected = detect(text)
         args = {**detected, **args}
     turn = Turn(svc)
+    repo = svc.repo
     pending = None
     reply: str
 
     if intent == "briefing":
-        reply = turn.run("get_business_briefing").summary
+        result = turn.run("get_business_briefing")
+        reply = hinglish.briefing(repo, result.data) if result.ok else hinglish.failed(result.summary)
     elif intent == "record_consumption":
-        result = turn.run(
-            "propose_inventory_consumption",
+        reply, pending = _propose(
+            turn, "propose_inventory_consumption",
             ingredient_id=args.get("ingredient_id", "butter"),
             quantity=args.get("quantity", 1.2),
             unit=args.get("unit", "kg"),
             reason=args.get("reason", "bulk cake order"),
         )
-        pending = _pending_payload(result)
-        reply = (result.data["readback"] + " Please confirm (yes / no).") if pending else result.summary
     elif intent == "record_receipt":
         po = args.get("purchase_id") or _first_open_purchase(svc)
         if not po:
-            reply = "There are no open purchases to receive."
+            reply = hinglish.NO_OPEN_PURCHASE
         else:
-            call_args = {"purchase_id": po} | ({"quantity": args["quantity"], "unit": args.get("unit", "g")}
-                                                if args.get("quantity") else {})
-            result = turn.run("propose_purchase_receipt", **call_args)
-            pending = _pending_payload(result)
-            reply = (result.data["readback"] + " Please confirm (yes / no).") if pending else result.summary
+            extra = {"quantity": args["quantity"], "unit": args.get("unit", "g")} if args.get("quantity") else {}
+            reply, pending = _propose(turn, "propose_purchase_receipt", purchase_id=po, **extra)
     elif intent == "confirm":
-        action_id = args.get("pending_action_id")
+        action_id = _target_action(svc, args)
         if not action_id:
-            latest = svc.actions.latest_pending()
-            action_id = latest.id if latest else None
-        reply = turn.run("confirm_pending_action", pending_action_id=action_id).summary if action_id \
-            else "There is nothing waiting for confirmation."
+            reply = hinglish.NOTHING_PENDING
+        else:
+            result = turn.run("confirm_pending_action", pending_action_id=action_id)
+            reply = hinglish.confirmed(repo, result.data) if result.ok else hinglish.failed(result.summary)
     elif intent == "cancel":
-        action_id = args.get("pending_action_id")
+        action_id = _target_action(svc, args)
         if not action_id:
-            latest = svc.actions.latest_pending()
-            action_id = latest.id if latest else None
-        reply = turn.run("cancel_pending_action", pending_action_id=action_id).summary if action_id \
-            else "There is nothing waiting for confirmation."
+            reply = hinglish.NOTHING_PENDING
+        else:
+            result = turn.run("cancel_pending_action", pending_action_id=action_id)
+            reply = hinglish.cancelled(bool(result.data.get("cancelled")))
     elif intent == "explain_risk":
-        reply = _explain_risk(svc, turn, args.get("ingredient_id", "butter"))
+        result = turn.run("assess_inventory_impact", ingredient_id=args.get("ingredient_id", "butter"))
+        reply = hinglish.explain_risk(repo, result.data) if result.ok else hinglish.failed(result.summary)
     elif intent == "track_supplier":
         po = args.get("purchase_id") or _first_open_purchase(svc, args.get("ingredient_id"))
         if not po:
-            reply = "There is no open purchase to monitor."
+            reply = hinglish.NO_OPEN_PURCHASE
         else:
-            reply = turn.run("create_monitoring_commitment", purchase_id=po, deadline=args.get("deadline"),
-                             note=text).summary
+            result = turn.run("create_monitoring_commitment", purchase_id=po, deadline=args.get("deadline"), note=text)
+            reply = hinglish.commitment_created(result.data) if result.ok else hinglish.failed(result.summary)
     elif intent == "run_check":
-        reply = turn.run("check_due_commitments").summary
+        result = turn.run("check_due_commitments")
+        reply = hinglish.check_report(result.data) if result.ok else hinglish.failed(result.summary)
     else:
         intent = None
-        reply = ("In no-key demo mode I can only handle the guided actions: morning briefing, recording "
-                 "butter use, explaining tomorrow's risk, tracking the supplier delivery and running the "
-                 "monitoring check. Add a Gemini API key to talk to Ceevaa freely in Hindi or English.")
+        reply = hinglish.UNSUPPORTED
     return ChatReply(reply=reply, intent=intent, tool_calls=turn.calls, pending_action=pending)

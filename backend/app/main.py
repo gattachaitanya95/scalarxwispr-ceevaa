@@ -44,7 +44,15 @@ async def lifespan(_: FastAPI):
         await task
 
 
-app = FastAPI(title="Ceevaa", version="0.2.0", lifespan=lifespan)
+app = FastAPI(
+    title="Ceevaa",
+    version="0.2.0",
+    lifespan=lifespan,
+    # Served under /api so the interactive docs are reachable through Nginx at :3000/api/docs
+    docs_url="/api/docs",
+    redoc_url=None,
+    openapi_url="/api/openapi.json",
+)
 app.include_router(demo.router)
 app.include_router(business.router)
 

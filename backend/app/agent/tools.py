@@ -136,7 +136,10 @@ def impact_summary(svc: "Services", assessment: ImpactAssessment, include_stock:
             f"sales averaged {p.baseline_units}. Each needs {grams_per} g of {item}, so you can make {p.capacity_now} now."
         )
         if not p.booked_covered:
-            lines.append(f"That does NOT cover the {p.booked_units} {name_pl} already booked.")
+            lines.append(
+                f"URGENT: only {p.capacity_now} of the {p.booked_units} booked {name_pl} can be made "
+                f"({p.booked_shortfall} short), and about {p.gap_now} short of typical demand."
+            )
         elif p.gap_now > 0:
             lines.append(
                 f"The {p.booked_units} booked {name_pl} are covered, but if demand follows the usual pattern "
@@ -144,10 +147,17 @@ def impact_summary(svc: "Services", assessment: ImpactAssessment, include_stock:
             )
         else:
             lines.append(f"That covers the {p.booked_units} booked and typical demand.")
-        if assessment.pending_g and p.capacity_if_pending_arrives != p.capacity_now:
+        if assessment.pending_g and p.gap_now > 0:
             lines.append(
                 f"If the pending {grams(assessment.pending_g)} arrives, capacity rises to {p.capacity_if_pending_arrives}"
                 + (" and the gap closes." if p.gap_if_pending_arrives == 0 else f", still {p.gap_if_pending_arrives} short.")
+                + ("" if p.booked_covered else
+                   " That would cover all bookings." if p.booked_covered_if_pending_arrives else
+                   " Bookings would still not be covered; more stock must be arranged.")
+            )
+        elif assessment.pending_g:
+            lines.append(
+                f"The pending {grams(assessment.pending_g)} (not yet received) is not needed to cover typical demand."
             )
     return " ".join(lines)
 
@@ -193,9 +203,11 @@ def get_business_briefing(svc: "Services", args: BriefingArgs) -> ToolResult:
     if b.low_stock:
         parts.append("Below reorder level: " + join_list([ingredient_name(repo, i) for i in b.low_stock]) + ".")
     if b.risks:
-        for r in b.risks:
+        for r in sorted(b.risks, key=lambda r: r.booked_covered):  # unmet bookings first
+            prefix = (f"URGENT: only {r.capacity_now} of {r.booked_units} booked can be made "
+                      f"({r.booked_shortfall} short). " if not r.booked_covered else "Risk: ")
             parts.append(
-                f"Risk: {product_name(repo, r.product_id)} capacity is {r.capacity_now} against typical "
+                f"{prefix}{product_name(repo, r.product_id)} capacity is {r.capacity_now} against typical "
                 f"{r.baseline.weekday} demand of {r.baseline_units} ({r.binding_ingredient} is the limit)."
             )
     else:
@@ -349,7 +361,8 @@ def propose_inventory_consumption(svc: "Services", args: ProposeConsumptionArgs)
     return ToolResult(
         summary=f"Awaiting owner confirmation: {readback}",
         data={"pending_action_id": action.id, "readback": readback, "expires_at": action.expires_at.isoformat(),
-              "ingredient_id": ing.id, "grams": amount},
+              "kind": "consume_inventory", "ingredient_id": ing.id, "grams": amount, "reason": args.reason,
+              "stock_before_g": ing.stock_g, "stock_after_g": ing.stock_g - amount},
         source_refs=[f"ingredients:{ing.id}"],
     )
 
@@ -379,7 +392,9 @@ def propose_purchase_receipt(svc: "Services", args: ProposeReceiptArgs) -> ToolR
     action = svc.actions.propose("record_receipt", {"purchase_id": po.id, "grams": amount}, readback)
     return ToolResult(
         summary=f"Awaiting owner confirmation: {readback}",
-        data={"pending_action_id": action.id, "readback": readback, "expires_at": action.expires_at.isoformat()},
+        data={"pending_action_id": action.id, "readback": readback, "expires_at": action.expires_at.isoformat(),
+              "kind": "record_receipt", "purchase_id": po.id, "supplier_name": po.supplier_name,
+              "ingredient_id": po.ingredient_id, "grams": amount},
         source_refs=[f"purchases:{po.id}"],
     )
 
@@ -416,7 +431,7 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
             ingredient_id = p["ingredient_id"]
             done = (f"Recorded {grams(consumed.consumed_g)} of {ingredient_name(svc.repo, ingredient_id)} used. "
                     f"Stock is now {grams(consumed.stock_after_g)}.")
-            change = consumed.model_dump()
+            change = consumed.model_dump() | {"kind": action.kind}
         elif action.kind == "record_receipt":
             p = action.payload
             po = svc.repo.record_receipt(p["purchase_id"], p["grams"], now, idempotency_key=key)
@@ -424,7 +439,8 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
             stock = svc.repo.get_ingredient(ingredient_id).stock_g  # type: ignore[union-attr]
             done = (f"Recorded {grams(p['grams'])} received from {po.supplier_name}. "
                     f"{ingredient_name(svc.repo, ingredient_id).capitalize()} stock is now {grams(stock)}.")
-            change = po.model_dump(mode="json")
+            change = po.model_dump(mode="json") | {"kind": action.kind, "received_now_g": p["grams"],
+                                                   "stock_after_g": stock}
         else:
             raise BusinessDataError(f"Unsupported action kind '{action.kind}'")
 

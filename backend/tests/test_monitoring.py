@@ -42,11 +42,16 @@ def test_missed_deadline_alerts_exactly_once_as_unconfirmed(svc):
     svc.clock.set(datetime(2026, 12, 1, 18, 10, tzinfo=IST))
     report = check_due_commitments(svc)
     assert len(report.alerts) == 1
-    message = report.alerts[0].message
-    assert "unconfirmed" in message
-    assert "failed" not in message.lower()
-    assert "24 booked cupcakes" in message
-    assert "30 cupcakes short" in message
+    alert = report.alerts[0]
+    message = alert.message
+    # Hindi-English owner text: "confirm nahi hui" = unconfirmed, never "failed"
+    assert "abhi tak confirm nahi hui" in message
+    assert "fail" not in message.lower()
+    assert "kal ke 24 booked cupcakes" in message
+    assert "lagbhag 30 cupcakes kam pad sakte hain" in message
+    assert message.endswith("Kya delivery aa gayi?")
+    # English fact sentence is kept for the AI model
+    assert "unconfirmed" in alert.data["message_en"] and alert.data["language"] == "hi-en"
     assert svc.commitments.get(cid).status == "alerted"
     # Running again (scheduler tick, manual check) never duplicates.
     assert check_due_commitments(svc).alerts == []
@@ -68,8 +73,8 @@ def test_partial_receipt_still_alerts_with_details(svc):
     report = check_due_commitments(svc, datetime(2026, 12, 1, 18, 10, tzinfo=IST))
     assert len(report.alerts) == 1
     message = report.alerts[0].message
-    assert "600 g" in message and "only 400 g of 1 kg recorded" in message
-    assert "10 cupcakes short" in message
+    assert "600 g" in message and "1 kg mein se sirf 400 g record hua" in message
+    assert "lagbhag 10 cupcakes kam" in message
 
 
 def test_watch_is_idempotent_per_purchase(svc):

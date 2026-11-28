@@ -28,7 +28,7 @@ async def chat(body: ChatRequest, svc: Services = Depends(get_services)) -> dict
     user_text = body.message or f"[{body.intent}]"
     svc.messages.add(body.session_id, "owner", user_text, "text", now)
     reply = keyless.handle(svc, body.intent, body.args, body.message)
-    svc.messages.add(body.session_id, "assistant", reply.reply, "text", now, "en", reply.source_refs)
+    svc.messages.add(body.session_id, "assistant", reply.reply, "text", now, reply.language, reply.source_refs)
     alerts = []
     if any(call.ok and call.name in WRITE_TOOLS for call in reply.tool_calls):
         alerts = await after_change(svc, f"chat:{reply.intent}")

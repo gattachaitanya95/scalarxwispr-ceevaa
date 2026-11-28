@@ -119,3 +119,21 @@ def test_read_tools(svc):
     assert execute(svc, "get_recipe_requirements", {"product_id": "cupcake", "units": 90}).data["grams"]["butter"] == 1800
     assert execute(svc, "get_pending_purchases", {"ingredient_id": "butter"}).data["purchases"][0]["id"] == "PO-501"
     assert execute(svc, "get_inventory", {"item_id": "BUTTER"}).data["stock_g"] == 2400
+
+
+def test_usage_reason_comes_from_owner_words():
+    from app.agent.keyless import detect
+    assert detect("Cake order complete kiya, 200 g butter use hua")[1]["reason"] == "cake order"
+    assert detect("1.2 kg butter use hua bulk cake mein")[1]["reason"] == "bulk cake order"
+    assert detect("300 g butter cupcakes ke liye")[1]["reason"] == "cupcake batch"
+    assert detect("500 g butter use hua")[1]["reason"] == "production"
+
+
+def test_pending_line_when_delivery_cannot_save_bookings(svc):
+    """Delivery too small even for the bookings: say so and ask for more stock (no false comfort)."""
+    from app.agent.hinglish import pending_line
+    p = {"product_id": "cupcake", "binding_ingredient": "butter", "capacity_now": 5,
+         "capacity_if_pending_arrives": 15, "booked_covered": False, "booked_covered_if_pending_arrives": False,
+         "gap_if_pending_arrives": 75}
+    line = pending_line(svc.repo, p, 200, "Lakshmi Dairy")
+    assert "booked orders poore nahi honge" in line and "extra butter ka intezaam" in line
