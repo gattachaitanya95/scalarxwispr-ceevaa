@@ -74,12 +74,48 @@ def _word(match: re.Match) -> str:
     return WORDS.get(word.lower(), word)
 
 
+# Numbers are spoken as ENGLISH words (how Hinglish speakers say them: "one point two kilo",
+# "sixty cupcakes"), written in Devanagari so a Hindi voice pronounces them naturally.
+# Hindi voices read raw digits awkwardly, especially decimals like "1.2".
+_ONES = ["ज़ीरो", "वन", "टू", "थ्री", "फ़ोर", "फ़ाइव", "सिक्स", "सेवन", "एट", "नाइन", "टेन", "इलेवन", "ट्वेल्व",
+         "थर्टीन", "फ़ोर्टीन", "फ़िफ़्टीन", "सिक्सटीन", "सेवनटीन", "एटीन", "नाइनटीन"]
+_TENS = ["", "", "ट्वेंटी", "थर्टी", "फ़ोर्टी", "फ़िफ़्टी", "सिक्सटी", "सेवेंटी", "एटी", "नाइंटी"]
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def english_number(n: int) -> str:
+    """0..999,999 as English words in Devanagari: 120 -> 'वन हंड्रेड ट्वेंटी'."""
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return _TENS[tens] + (f" {_ONES[ones]}" if ones else "")
+    if n < 1000:
+        hundreds, rest = divmod(n, 100)
+        return f"{_ONES[hundreds]} हंड्रेड" + (f" {english_number(rest)}" if rest else "")
+    if n < 1_000_000:
+        thousands, rest = divmod(n, 1000)
+        return f"{english_number(thousands)} थाउज़ेंड" + (f" {english_number(rest)}" if rest else "")
+    return " ".join(_ONES[int(d)] for d in str(n))
+
+
+def spoken_number(text: str) -> str:
+    """'1.2' -> 'वन पॉइंट टू', '1.25' -> 'वन पॉइंट टू फ़ाइव', '60' -> 'सिक्सटी'."""
+    whole, _, frac = text.partition(".")
+    words = english_number(int(whole))
+    if frac:
+        words += " पॉइंट " + " ".join(_ONES[int(d)] for d in frac)
+    return words
+
+
 def to_speech(text: str) -> str:
     """Devanagari rendering of a Roman Hinglish reply for Hindi text-to-speech."""
     out = _TIME.sub(_spoken_time, text)
     out = _QTY.sub(lambda m: f"{m.group(1)} {'किलो' if m.group(2) == 'kg' else 'ग्राम'}", out)
-    out = _PO.sub(lambda m: f"पी ओ {m.group(1)}", out)
+    # Order numbers are read digit by digit ("PO five zero one").
+    out = _PO.sub(lambda m: "पी ओ " + " ".join(_ONES[int(d)] for d in m.group(1)), out)
     out = _WORD.sub(_word, out)
+    out = _NUMBER.sub(lambda m: spoken_number(m.group(0)), out)
     return out.replace(". ", "। ").rstrip(".") + ("।" if out.rstrip().endswith(".") else "")
 
 

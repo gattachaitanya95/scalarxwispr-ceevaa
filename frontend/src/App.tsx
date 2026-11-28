@@ -22,7 +22,7 @@ import {
   api,
 } from "./lib/api";
 import { conversationReducer, initialConversation, needsNewConversation } from "./lib/conversation";
-import { isLikelyEcho, micState } from "./lib/mic";
+import { isLikelyEcho, micState, micTapAction } from "./lib/mic";
 
 const WIDE = "(min-width: 1024px)";
 const isWide = () => window.matchMedia(WIDE).matches;
@@ -169,16 +169,12 @@ export default function App() {
   });
 
   const onMic = () => {
-    if (!mic.supported) {
-      setTyping(true);
-      return;
-    }
-    if (speech.speaking) {
-      speech.stop(); // tap to interrupt
-      if (!mic.active) mic.start();
-      return;
-    }
-    mic.toggle();
+    const action = micTapAction({ supported: mic.supported, active: mic.active });
+    speech.stop(); // a tap always silences Ceevaa
+    setInterim("");
+    if (action === "type") setTyping(true);
+    else if (action === "end") mic.stop();
+    else mic.start();
   };
 
   const openSidebar = (next: SidebarTab) => {

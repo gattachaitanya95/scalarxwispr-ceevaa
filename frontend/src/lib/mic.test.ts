@@ -47,3 +47,14 @@ describe("reconnecting + restart policy", async () => {
     expect(shouldGiveUp(spread, now)).toBe(false);
   });
 });
+
+describe("micTapAction", async () => {
+  const { micTapAction } = await import("./mic");
+  it("ends an active session even while Ceevaa is speaking", () => {
+    expect(micTapAction({ supported: true, active: true })).toBe("end");
+  });
+  it("starts listening when idle, and offers typing when unsupported", () => {
+    expect(micTapAction({ supported: true, active: false })).toBe("start");
+    expect(micTapAction({ supported: false, active: false })).toBe("type");
+  });
+});

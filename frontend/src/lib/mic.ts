@@ -22,7 +22,7 @@ export const MIC_LABEL: Record<MicState, { title: string; hint: string }> = {
   listening: { title: "Sun rahi hoon…", hint: "Bolte rahiye · tap to end" },
   reconnecting: { title: "Mic dobara jud raha hai…", hint: "Ek second" },
   thinking: { title: "Soch rahi hoon…", hint: "Records check ho rahe hain" },
-  speaking: { title: "Bol rahi hoon…", hint: "Beech mein bol sakte hain" },
+  speaking: { title: "Bol rahi hoon…", hint: "Beech mein bol sakte hain · tap to end" },
 };
 
 const words = (s: string) =>
@@ -62,3 +62,13 @@ export function shouldGiveUp(failures: number[], now: number): boolean {
 }
 
 export const MIC_GAVE_UP = "Mic band ho gaya. Tap karke dobara shuru karein.";
+
+/**
+ * What a tap on the big mic does. During a session a tap ALWAYS ends it (mic off, speech off),
+ * even while Ceevaa is speaking; interrupting is done by talking over her. Outside a session a
+ * tap starts listening (and silences anything being spoken, such as an alert).
+ */
+export function micTapAction(p: { supported: boolean; active: boolean }): "type" | "end" | "start" {
+  if (!p.supported) return "type";
+  return p.active ? "end" : "start";
+}
