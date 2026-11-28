@@ -1,0 +1,27 @@
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_PATH: /app/data/ceevaa.db
+      BUSINESS_DATA_PROVIDER: ${BUSINESS_DATA_PROVIDER:-local}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-}
+      GEMINI_VOICE: ${GEMINI_VOICE:-}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      GOOGLE_CREDENTIALS_FILE: ${GOOGLE_CREDENTIALS_FILE:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+    volumes:
+      - ceevaa_data:/app/data
+      # Google Sheets credentials: mount via a local docker-compose.override.yml, never commit them.
+    restart: unless-stopped
+
+volumes:
+  ceevaa_data:

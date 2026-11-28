@@ -1,0 +1,7 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-[#fbf6ef] text-stone-900 antialiased dark:bg-stone-950 dark:text-stone-100;
+}

@@ -1,0 +1,28 @@
+# secrets
+.env
+*.env.local
+credentials*.json
+service-account*.json
+secrets/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv*/
+
+# data
+*.db
+*.db-journal
+data/
+
+# node
+node_modules/
+dist/
+
+# os/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tsbuildinfo
