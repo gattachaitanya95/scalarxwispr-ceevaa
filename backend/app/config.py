@@ -22,6 +22,8 @@ class Settings:
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
     gemini_live_model: str = field(default_factory=lambda: _env("GEMINI_LIVE_MODEL", "gemini-3.8-live"))
     gemini_voice: str = field(default_factory=lambda: _env("GEMINI_VOICE", "Kore"))
+    # Fast text model used only to romanize the owner's Devanagari captions.
+    gemini_text_model: str = field(default_factory=lambda: _env("GEMINI_TEXT_MODEL", "gemini-3.5-flash-lite"))
     google_sheet_id: str = field(default_factory=lambda: _env("GOOGLE_SHEET_ID"))
     google_credentials_file: str = field(default_factory=lambda: _env("GOOGLE_CREDENTIALS_FILE"))
     session_secret: str = field(default_factory=lambda: _env("SESSION_SECRET") or secrets.token_hex(32))

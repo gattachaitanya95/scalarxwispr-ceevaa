@@ -13,6 +13,7 @@ from ..config import settings
 from ..deps import Services, get_services
 from ..voice.gemini_live import LiveRelay, live_config, pump_alerts, pump_browser, pump_gemini
 from ..voice.prompt import build_system_prompt
+from ..voice.romanize import Romanizer
 from ..voice.tokens import TokenError, VoiceTokens
 from .common import after_change
 
@@ -77,7 +78,8 @@ async def voice_ws(ws: WebSocket, token: str = "", svc: Services = Depends(get_s
             model=settings.gemini_live_model, config=live_config(svc, build_system_prompt(svc))
         ) as session:
             relay = LiveRelay(svc, session, conversation, ws.send_json, ws.send_bytes,
-                              on_change=lambda why: after_change(svc, why))
+                              on_change=lambda why: after_change(svc, why),
+                              romanize=Romanizer(settings.gemini_api_key, settings.gemini_text_model))
             await ws.send_json({"type": "session.ready", "conversation_id": conversation.id,
                                 "conversation_created": created, "model": settings.gemini_live_model})
             tasks = {

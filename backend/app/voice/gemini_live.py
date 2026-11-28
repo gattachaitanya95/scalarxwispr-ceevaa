@@ -39,13 +39,16 @@ class LiveRelay:
 
     def __init__(self, svc: "Services", session: Any, conversation: Conversation,
                  send_json: SendJson, send_bytes: SendBytes,
-                 on_change: Callable[[str], Awaitable[None]] | None = None):
+                 on_change: Callable[[str], Awaitable[None]] | None = None,
+                 romanize: Callable[[str], Awaitable[str]] | None = None):
         self.svc = svc
         self.session = session
         self.conversation = conversation
         self.send_json = send_json
         self.send_bytes = send_bytes
         self.on_change = on_change
+        self.romanize = romanize
+        self.background: set[asyncio.Task] = set()
         self.turn = 0
         self.owner_text = ""
         self.assistant_text = ""
@@ -142,8 +145,9 @@ class LiveRelay:
         now = self.svc.clock.now()
         owner = (self.owner_text.strip() or (self.typed_text or "").strip())
         assistant = self.assistant_text.strip()
+        owner_message_id = None
         if owner and not self.system_turn:
-            self.svc.messages.add(self.conversation.id, "owner", owner, "voice", now)
+            owner_message_id = self.svc.messages.add(self.conversation.id, "owner", owner, "voice", now)
             self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn(), first_text=owner)
         if assistant:
             self.svc.messages.add(self.conversation.id, "assistant", assistant, "voice", now, "hi-en")
@@ -154,6 +158,10 @@ class LiveRelay:
             await self.send_json({"type": "transcript", "role": "assistant", "text": assistant, "final": True,
                                   "turn": self.turn})
         await self.send_json({"type": "turn.complete", "turn": self.turn})
+        if owner_message_id is not None and self.romanize is not None:
+            task = asyncio.create_task(self._romanize_owner(owner_message_id, owner, self.turn))
+            self.background.add(task)
+            task.add_done_callback(self.background.discard)
         if owner or assistant:
             await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
         self.turn += 1
@@ -161,6 +169,17 @@ class LiveRelay:
         self.typed_text = None
         self.system_turn = False
         self.awaiting_reply = False
+
+
+    async def _romanize_owner(self, message_id: int, text: str, turn: int) -> None:
+        """Off the voice path: Devanagari caption -> Roman Hinglish, in the UI, log and title."""
+        roman = await self.romanize(text)  # type: ignore[misc]
+        if roman == text:
+            return
+        self.svc.messages.update_text(message_id, roman)
+        self.svc.conversations.retitle(self.conversation.id, text, roman)
+        await self.send_json({"type": "transcript", "role": "owner", "text": roman, "final": True, "turn": turn})
+        await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
 
 
 def live_config(svc: "Services", system_prompt: str) -> Any:

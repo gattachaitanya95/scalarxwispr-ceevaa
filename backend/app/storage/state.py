@@ -177,12 +177,16 @@ class Messages:
     def add(
         self, session_id: str, speaker: str, text: str, channel: str, at: datetime,
         language: str | None = None, source_refs: list[str] | None = None,
-    ) -> None:
-        self.db.execute(
+    ) -> int:
+        cur = self.db.execute(
             "INSERT INTO messages (session_id, speaker, text, language, channel, created_at, source_refs) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (session_id, speaker, text, language, channel, at.isoformat(), json.dumps(source_refs or [])),
         )
+        return cur.lastrowid
+
+    def update_text(self, message_id: int, text: str) -> None:
+        self.db.execute("UPDATE messages SET text = ? WHERE id = ?", (text, message_id))
 
     def recent(self, limit: int = 50) -> list[dict]:
         rows = self.db.query("SELECT * FROM messages ORDER BY id DESC LIMIT ?", (limit,))
@@ -257,6 +261,13 @@ class Conversations:
             self.db.execute(
                 "UPDATE conversations SET title = ? WHERE id = ? AND title IS NULL", (make_title(first_text), cid)
             )
+
+    def retitle(self, cid: str, old_text: str, new_text: str) -> None:
+        """Replace an auto-title made from `old_text` (e.g. a Devanagari caption later romanized)."""
+        self.db.execute(
+            "UPDATE conversations SET title = ? WHERE id = ? AND title = ?",
+            (make_title(new_text), cid, make_title(old_text)),
+        )
 
     def set_awaiting(self, cid: str, awaiting: dict | None) -> None:
         self.db.execute(

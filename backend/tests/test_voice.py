@@ -193,3 +193,36 @@ def test_tomorrow_briefing_names_customers_and_totals(svc):
     summary = execute(svc, "get_business_briefing", {"date": "tomorrow"}).summary
     assert "12 cupcakes for Sneha's Birthday and 12 cupcakes for Green Valley School" in summary
     assert "In total: 24 cupcakes." in summary
+
+
+def test_owner_devanagari_caption_is_romanized_off_the_voice_path(svc):
+    events = []
+
+    async def send_json(e):
+        events.append(e)
+
+    async def send_bytes(b):
+        pass
+
+    async def fake_romanize(text):
+        return {"आज का अपडेट बताओ।": "Aaj ka update batao."}.get(text, text)
+
+    async def scenario():
+        conv = svc.conversations.create(svc.clock.now_fn())
+        relay = LiveRelay(svc, FakeSession(), conv, send_json, send_bytes, romanize=fake_romanize)
+        await relay.handle(content(input_transcription=NS(text="आज का अपडेट बताओ।")))
+        await relay.handle(content(output_transcription=NS(text="Aaj three orders hain.")))
+        await relay.handle(content(turn_complete=True))
+        await asyncio.gather(*relay.background)
+        return conv
+
+    conv = run(scenario())
+    owner_finals = [e["text"] for e in events if e["type"] == "transcript" and e["role"] == "owner" and e["final"]]
+    assert owner_finals == ["आज का अपडेट बताओ।", "Aaj ka update batao."]  # caption replaced a moment later
+    assert [m["text"] for m in svc.conversations.messages(conv.id)] == ["Aaj ka update batao.", "Aaj three orders hain."]
+    assert svc.conversations.get(conv.id).title == "Aaj ka update batao."
+
+
+def test_romanizer_skips_roman_text():
+    from app.voice.romanize import needs_romanizing
+    assert needs_romanizing("आज का अपडेट") and not needs_romanizing("Aaj ka update batao 1.2 kg")
