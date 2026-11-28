@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from app.business_data.local_sqlite import LocalSqliteRepository
+from app.deps import build_services, override_services
 from app.storage.db import Database
 from app.storage.seed import load_seed
 
@@ -22,3 +23,29 @@ def db():
 @pytest.fixture
 def repo(db):
     return LocalSqliteRepository(db)
+
+
+class FakeWallClock:
+    """Controls pending-action expiry in tests."""
+
+    def __init__(self):
+        self.value = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
+
+    def __call__(self) -> datetime:
+        return self.value
+
+    def tick(self, **kwargs) -> None:
+        self.value += timedelta(**kwargs)
+
+
+@pytest.fixture
+def wall():
+    return FakeWallClock()
+
+
+@pytest.fixture
+def svc(wall):
+    services = build_services(":memory:", clock=wall)
+    override_services(services)
+    yield services
+    override_services(None)

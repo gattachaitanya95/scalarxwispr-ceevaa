@@ -1,0 +1,103 @@
+"""Pending actions: every state-changing request is proposed, read back, then confirmed.
+
+The pending action ID doubles as the idempotency key of the resulting write, so a
+repeated confirmation, a transport retry or a reconnect can never apply it twice.
+Expiry uses real wall-clock time (it is a conversational window, not business time).
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+
+from pydantic import BaseModel
+
+from .db import Database
+
+DEFAULT_TTL = timedelta(minutes=5)
+
+
+def wall_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class PendingAction(BaseModel):
+    id: str
+    kind: str  # consume_inventory | record_receipt
+    payload: dict
+    readback: str
+    status: str  # pending | committed | cancelled | expired
+    created_at: datetime
+    expires_at: datetime
+    resolved_at: datetime | None = None
+    result: dict | None = None
+
+
+def _row(row) -> PendingAction:
+    values = dict(row)
+    values["payload"] = json.loads(values["payload"])
+    values["result"] = json.loads(values["result"]) if values["result"] else None
+    return PendingAction(**values)
+
+
+class PendingActions:
+    def __init__(self, db: Database, clock: Callable[[], datetime] = wall_now, ttl: timedelta = DEFAULT_TTL):
+        self.db = db
+        self.clock = clock
+        self.ttl = ttl
+
+    def propose(self, kind: str, payload: dict, readback: str) -> PendingAction:
+        now = self.clock()
+        action_id = f"ACT-{uuid.uuid4().hex[:10]}"
+        # A new proposal supersedes older unconfirmed ones, so a stray "yes" can't confirm stale actions.
+        self.db.execute(
+            "UPDATE pending_actions SET status = 'cancelled', resolved_at = ? WHERE status = 'pending'",
+            (now.isoformat(),),
+        )
+        self.db.execute(
+            "INSERT INTO pending_actions (id, kind, payload, readback, status, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+            (action_id, kind, json.dumps(payload), readback, now.isoformat(), (now + self.ttl).isoformat()),
+        )
+        return self.get(action_id)  # type: ignore[return-value]
+
+    def get(self, action_id: str) -> PendingAction | None:
+        row = self.db.one("SELECT * FROM pending_actions WHERE id = ?", (action_id,))
+        if row is None:
+            return None
+        action = _row(row)
+        if action.status == "pending" and self.clock() > action.expires_at:
+            self._resolve(action.id, "expired")
+            action.status = "expired"
+        return action
+
+    def latest_pending(self) -> PendingAction | None:
+        row = self.db.one(
+            "SELECT id FROM pending_actions WHERE status = 'pending' ORDER BY created_at DESC LIMIT 1"
+        )
+        if row is None:
+            return None
+        action = self.get(row["id"])
+        return action if action and action.status == "pending" else None
+
+    def list_pending(self) -> list[PendingAction]:
+        rows = self.db.query("SELECT id FROM pending_actions WHERE status = 'pending' ORDER BY created_at")
+        actions = [self.get(r["id"]) for r in rows]
+        return [a for a in actions if a and a.status == "pending"]
+
+    def mark_committed(self, action_id: str, result: dict) -> None:
+        self._resolve(action_id, "committed", result)
+
+    def cancel(self, action_id: str) -> bool:
+        cur = self.db.execute(
+            "UPDATE pending_actions SET status = 'cancelled', resolved_at = ? WHERE id = ? AND status = 'pending'",
+            (self.clock().isoformat(), action_id),
+        )
+        return cur.rowcount > 0
+
+    def _resolve(self, action_id: str, status: str, result: dict | None = None) -> None:
+        self.db.execute(
+            "UPDATE pending_actions SET status = ?, resolved_at = ?, result = ? WHERE id = ?",
+            (status, self.clock().isoformat(), json.dumps(result) if result is not None else None, action_id),
+        )

@@ -1,0 +1,105 @@
+"""Demo state, developer clock, monitoring checks and sandbox reset."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from ..agent.tools import declarations
+from ..deps import Services, get_services
+from ..monitoring.checks import check_due_commitments
+from ..storage.state import IST
+from .common import capabilities, publish_alerts
+
+router = APIRouter(prefix="/api", tags=["demo"])
+
+BUSINESS = {"name": "Sweet Crumbs Bakery", "city": "Hyderabad", "owner_language": "Hindi-English"}
+
+
+@router.get("/demo/state")
+def demo_state(svc: Services = Depends(get_services)) -> dict:
+    repo = svc.repo
+    today = svc.clock.today()
+    tomorrow = today + timedelta(days=1)
+    alerts = svc.alerts.list()
+    return {
+        "business": BUSINESS,
+        "clock": {"now": svc.clock.now().isoformat(), "today": today.isoformat(), "simulated": True},
+        "capabilities": capabilities(),
+        "products": [p.model_dump(mode="json") for p in repo.list_products()],
+        "inventory": [i.model_dump(mode="json") for i in repo.list_ingredients()],
+        "orders_today": [o.model_dump(mode="json") for o in repo.list_orders(today, "confirmed")],
+        "orders_tomorrow": [o.model_dump(mode="json") for o in repo.list_orders(tomorrow, "confirmed")],
+        "purchases": [p.model_dump(mode="json") | {"outstanding_g": p.outstanding_g} for p in repo.list_purchases()],
+        "movements": [m.model_dump(mode="json") for m in repo.list_movements()][-20:],
+        "commitments": [c.model_dump(mode="json") for c in svc.commitments.list()],
+        "alerts": [a.model_dump(mode="json") for a in alerts],
+        "unread_alerts": sum(1 for a in alerts if a.read_at is None),
+        "pending_actions": [a.model_dump(mode="json") for a in svc.actions.list_pending()],
+        "messages": svc.messages.recent(50),
+    }
+
+
+@router.get("/tools")
+def list_tools() -> list[dict]:
+    return declarations()
+
+
+class ClockRequest(BaseModel):
+    advance_minutes: int | None = Field(None, gt=0, le=60 * 24 * 7)
+    set_to: datetime | None = None
+
+
+@router.post("/demo/clock")
+async def move_clock(body: ClockRequest, svc: Services = Depends(get_services)) -> dict:
+    """Developer-only simulated time jump. Runs due checks immediately afterwards."""
+    if body.set_to is not None:
+        target = body.set_to if body.set_to.tzinfo else body.set_to.replace(tzinfo=IST)
+        if target < svc.clock.now():
+            raise HTTPException(422, "The demo clock can only move forward (use reset to start over)")
+        now = svc.clock.set(target)
+    elif body.advance_minutes:
+        now = svc.clock.advance(body.advance_minutes)
+    else:
+        raise HTTPException(422, "Provide advance_minutes or set_to")
+    report = check_due_commitments(svc, now)
+    await publish_alerts(svc, report.alerts)
+    await svc.hub.publish({"type": "clock.changed", "now": now.isoformat()})
+    return {"now": now.isoformat(), "check": report.model_dump(mode="json")}
+
+
+class CheckRequest(BaseModel):
+    as_of: datetime | None = None
+
+
+@router.post("/demo/checks")
+async def run_checks(body: CheckRequest | None = None, svc: Services = Depends(get_services)) -> dict:
+    as_of = body.as_of if body and body.as_of else None
+    if as_of is not None and as_of.tzinfo is None:
+        as_of = as_of.replace(tzinfo=IST)
+    report = check_due_commitments(svc, as_of)
+    await publish_alerts(svc, report.alerts)
+    if report.alerts or report.satisfied:
+        await svc.hub.publish({"type": "state.changed", "reason": "checks"})
+    return report.model_dump(mode="json")
+
+
+@router.post("/demo/reset")
+async def reset(svc: Services = Depends(get_services)) -> dict:
+    svc.reset_demo()
+    await svc.hub.publish({"type": "state.changed", "reason": "reset"})
+    return {"ok": True, "clock": svc.clock.now().isoformat()}
+
+
+@router.get("/alerts")
+def list_alerts(unread_only: bool = False, svc: Services = Depends(get_services)) -> list[dict]:
+    return [a.model_dump(mode="json") for a in svc.alerts.list(unread_only)]
+
+
+@router.post("/alerts/{alert_id}/read")
+async def read_alert(alert_id: int, svc: Services = Depends(get_services)) -> dict:
+    changed = svc.alerts.mark_read(alert_id, svc.clock.now())
+    if changed:
+        await svc.hub.publish({"type": "state.changed", "reason": "alert_read"})
+    return {"ok": changed}

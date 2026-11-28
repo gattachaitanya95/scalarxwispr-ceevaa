@@ -1,33 +1,57 @@
 """Ceevaa backend entry point."""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 
+from .api import business, demo
+from .api.common import capabilities, publish_alerts
+from .business_data.base import BusinessDataError
 from .config import settings
-from .deps import get_repo
+from .deps import get_services
+from .monitoring.checks import check_due_commitments
+
+log = logging.getLogger("ceevaa")
+CHECK_INTERVAL_SECONDS = float(os.environ.get("CHECK_INTERVAL_SECONDS", "5"))
+
+
+async def monitoring_loop() -> None:
+    """Scheduled checker: evaluates commitments against the demo clock and pushes new alerts."""
+    svc = get_services()
+    while True:
+        await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+        try:
+            report = check_due_commitments(svc)
+            if report.alerts:
+                await publish_alerts(svc, report.alerts)
+                await svc.hub.publish({"type": "state.changed", "reason": "scheduled_check"})
+        except Exception:  # keep the loop alive; log and retry next tick
+            log.exception("scheduled monitoring check failed")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    get_repo()  # opens SQLite and seeds the CSV snapshot on first boot
+    get_services()  # opens SQLite and seeds the CSV snapshot on first boot
+    task = asyncio.create_task(monitoring_loop())
     yield
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
 
 
-app = FastAPI(title="Ceevaa", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Ceevaa", version="0.2.0", lifespan=lifespan)
+app.include_router(demo.router)
+app.include_router(business.router)
 
 
-def capabilities() -> dict:
-    return {
-        "business_data_provider": settings.business_data_provider,
-        "voice": {
-            "stack": "gemini_live",
-            "configured": settings.voice_configured,
-            "reason": None if settings.voice_configured else "GEMINI_API_KEY not set",
-        },
-        "google_sheets": {"configured": settings.sheets_configured},
-    }
+@app.exception_handler(BusinessDataError)
+async def business_error(_: Request, exc: BusinessDataError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
 @app.get("/api/health")
@@ -42,7 +66,9 @@ def health() -> dict:
 @app.websocket("/api/events")
 async def events(ws: WebSocket) -> None:
     """App-level event stream (alerts, state changes). Separate from the voice socket."""
+    svc = get_services()
     await ws.accept()
+    await svc.hub.connect(ws)
     await ws.send_json({"type": "hello", "mode": health()["mode"]})
     try:
         while True:
@@ -50,4 +76,6 @@ async def events(ws: WebSocket) -> None:
             if msg == "ping":
                 await ws.send_json({"type": "pong"})
     except WebSocketDisconnect:
-        return
+        pass
+    finally:
+        svc.hub.disconnect(ws)

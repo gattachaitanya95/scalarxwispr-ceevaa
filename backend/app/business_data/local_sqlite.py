@@ -110,60 +110,84 @@ class LocalSqliteRepository:
             raise BusinessDataError("idempotency_key is required for stock changes")
         if delta_g == 0:
             raise BusinessDataError("A stock movement must change the quantity")
-        with self.db.transaction() as conn:
-            existing = conn.execute(
-                "SELECT * FROM inventory_movements WHERE idempotency_key = ?", (idempotency_key,)
-            ).fetchone()
-            if existing:
-                return MovementResult(movement=InventoryMovement(**dict(existing)), applied=False)
-            row = conn.execute(
-                "SELECT stock_g FROM ingredients WHERE id = ?", (ingredient_id,)
-            ).fetchone()
-            if row is None:
-                raise BusinessDataError(f"Unknown ingredient '{ingredient_id}'")
-            new_stock = row["stock_g"] + delta_g
-            if new_stock < 0:
-                raise BusinessDataError(
-                    f"Cannot remove {-delta_g} g of {ingredient_id}: only {row['stock_g']} g in stock"
-                )
-            conn.execute(
-                "UPDATE ingredients SET stock_g = ?, updated_at = ? WHERE id = ?",
-                (new_stock, at.isoformat(), ingredient_id),
+        with self.db.transaction():
+            return self._insert_movement(ingredient_id, delta_g, reason, reference, idempotency_key, at)
+
+    def _insert_movement(
+        self,
+        ingredient_id: str,
+        delta_g: int,
+        reason: str,
+        reference: str | None,
+        idempotency_key: str,
+        at: datetime,
+    ) -> MovementResult:
+        """Caller must hold a transaction."""
+        conn = self.db.conn
+        existing = conn.execute(
+            "SELECT * FROM inventory_movements WHERE idempotency_key = ?", (idempotency_key,)
+        ).fetchone()
+        if existing:
+            return MovementResult(movement=InventoryMovement(**dict(existing)), applied=False)
+        row = conn.execute(
+            "SELECT stock_g FROM ingredients WHERE id = ?", (ingredient_id,)
+        ).fetchone()
+        if row is None:
+            raise BusinessDataError(f"Unknown ingredient '{ingredient_id}'")
+        new_stock = row["stock_g"] + delta_g
+        if new_stock < 0:
+            raise BusinessDataError(
+                f"Cannot remove {-delta_g} g of {ingredient_id}: only {row['stock_g']} g in stock"
             )
-            cur = conn.execute(
-                "INSERT INTO inventory_movements "
-                "(ingredient_id, delta_g, reason, reference, created_at, idempotency_key, stock_after_g) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (ingredient_id, delta_g, reason, reference, at.isoformat(), idempotency_key, new_stock),
-            )
-            saved = conn.execute(
-                "SELECT * FROM inventory_movements WHERE id = ?", (cur.lastrowid,)
-            ).fetchone()
+        conn.execute(
+            "UPDATE ingredients SET stock_g = ?, updated_at = ? WHERE id = ?",
+            (new_stock, at.isoformat(), ingredient_id),
+        )
+        cur = conn.execute(
+            "INSERT INTO inventory_movements "
+            "(ingredient_id, delta_g, reason, reference, created_at, idempotency_key, stock_after_g) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ingredient_id, delta_g, reason, reference, at.isoformat(), idempotency_key, new_stock),
+        )
+        saved = conn.execute(
+            "SELECT * FROM inventory_movements WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
         return MovementResult(movement=InventoryMovement(**dict(saved)), applied=True)
 
-    def record_receipt(self, purchase_id: str, received_g: int, at: datetime) -> Purchase:
-        """Record goods received; received stock becomes available inventory immediately."""
-        purchase = self.get_purchase(purchase_id)
-        if purchase is None:
-            raise BusinessDataError(f"Unknown purchase '{purchase_id}'")
-        if received_g <= 0 or received_g > purchase.outstanding_g:
-            raise BusinessDataError(
-                f"Receipt must be between 1 and {purchase.outstanding_g} g for {purchase_id}"
+    def record_receipt(
+        self, purchase_id: str, received_g: int, at: datetime, idempotency_key: str | None = None
+    ) -> Purchase:
+        """Record goods received; received stock becomes available inventory immediately.
+
+        Stock movement and purchase update happen in one transaction; replaying the
+        same idempotency key returns the purchase unchanged.
+        """
+        with self.db.transaction():
+            purchase = self.get_purchase(purchase_id)
+            if purchase is None:
+                raise BusinessDataError(f"Unknown purchase '{purchase_id}'")
+            if idempotency_key and self.db.one(
+                "SELECT 1 FROM inventory_movements WHERE idempotency_key = ?", (idempotency_key,)
+            ):
+                return purchase
+            if received_g <= 0 or received_g > purchase.outstanding_g:
+                raise BusinessDataError(
+                    f"Receipt must be between 1 and {purchase.outstanding_g} g for {purchase_id}"
+                )
+            total = purchase.received_g + received_g
+            status = "received" if total >= purchase.ordered_g else "partial"
+            self.db.execute(
+                "UPDATE purchases SET received_g = ?, status = ? WHERE id = ?",
+                (total, status, purchase_id),
             )
-        total = purchase.received_g + received_g
-        status = "received" if total >= purchase.ordered_g else "partial"
-        self.apply_movement(
-            purchase.ingredient_id,
-            received_g,
-            "purchase_receipt",
-            purchase_id,
-            f"receipt:{purchase_id}:{total}",
-            at,
-        )
-        self.db.execute(
-            "UPDATE purchases SET received_g = ?, status = ? WHERE id = ?",
-            (total, status, purchase_id),
-        )
+            self._insert_movement(
+                purchase.ingredient_id,
+                received_g,
+                "purchase_receipt",
+                purchase_id,
+                idempotency_key or f"receipt:{purchase_id}:{total}",
+                at,
+            )
         updated = self.get_purchase(purchase_id)
         assert updated is not None
         return updated

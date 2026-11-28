@@ -47,10 +47,35 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
     stock_after_g INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Assistant state (SQLite in every mode) --------------------------------------
+CREATE TABLE IF NOT EXISTS pending_actions (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, readback TEXT NOT NULL,
+    status TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+    resolved_at TEXT, result TEXT
+);
+CREATE TABLE IF NOT EXISTS commitments (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, purchase_id TEXT NOT NULL, supplier_name TEXT NOT NULL,
+    ingredient_id TEXT NOT NULL, deadline TEXT NOT NULL, check_condition TEXT NOT NULL, note TEXT,
+    status TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, alert_key TEXT NOT NULL UNIQUE, commitment_id TEXT,
+    severity TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL, data TEXT NOT NULL,
+    created_at TEXT NOT NULL, read_at TEXT
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, speaker TEXT NOT NULL,
+    text TEXT NOT NULL, language TEXT, channel TEXT NOT NULL, created_at TEXT NOT NULL,
+    source_refs TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 # Tables restored from CSV on reset (business data + their audit log).
 BUSINESS_TABLES = ("inventory_movements", "sales_history", "purchases", "orders", "recipes", "ingredients", "products")
+# Assistant state cleared on demo reset (preferences survive).
+ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages")
 
 
 class Database:
