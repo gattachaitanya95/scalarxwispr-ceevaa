@@ -1,3 +1,3 @@
-id,supplier_id,supplier_name,ingredient_id,ordered_g,received_g,expected_at,status
-PO-501,lakshmi_dairy,Lakshmi Dairy,butter,1000,0,2026-12-01T18:00:00+05:30,pending
-PO-498,annapurna_mills,Annapurna Mills,flour,10000,10000,2026-11-27T11:00:00+05:30,received
+id,supplier_id,supplier_name,ingredient_id,ordered_g,received_g,due_offset_days,due_time,status
+PO-501,lakshmi_dairy,Lakshmi Dairy,butter,1000,0,0,18:00,pending
+PO-498,annapurna_mills,Annapurna Mills,flour,10000,10000,-4,11:00,received

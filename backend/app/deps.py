@@ -5,7 +5,9 @@ credentials and tests can install their own in-memory instance.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from .business_data.base import BusinessRepository
 from .business_data.local_sqlite import LocalSqliteRepository
@@ -13,8 +15,8 @@ from .config import settings
 from .monitoring.publisher import EventHub
 from .storage.actions import PendingActions
 from .storage.db import ASSISTANT_TABLES, Database
-from .storage.seed import ensure_seeded, load_seed
-from .storage.state import Alerts, Commitments, DemoClock, Messages
+from .storage.seed import anchor_date, ensure_seeded, load_seed
+from .storage.state import Alerts, Commitments, DemoClock, Messages, real_now
 
 
 @dataclass
@@ -29,12 +31,19 @@ class Services:
     hub: EventHub = field(default_factory=EventHub)
 
     def reset_demo(self) -> None:
-        """Restore canonical seed data and clear assistant state (sandbox reset)."""
-        load_seed(self.db)
+        """Restore seed data for today's real date and clear assistant state (sandbox reset)."""
+        self.clock.reset()
+        load_seed(self.db, self.clock.now_fn())
         with self.db.transaction() as conn:
             for table in ASSISTANT_TABLES:
                 conn.execute(f"DELETE FROM {table}")
-        self.clock.reset()
+
+    def ensure_current_day(self) -> bool:
+        """A new real day means a fresh demo: re-anchor the data on today. Returns True if it reset."""
+        if anchor_date(self.db) == self.clock.real_today():
+            return False
+        self.reset_demo()
+        return True
 
 
 def make_repo(db: Database, provider: str) -> BusinessRepository:
@@ -46,13 +55,18 @@ def make_repo(db: Database, provider: str) -> BusinessRepository:
     raise ValueError(f"Unknown BUSINESS_DATA_PROVIDER '{provider}'")
 
 
-def build_services(database_path: str, provider: str = "local", **action_kwargs) -> Services:
+def build_services(
+    database_path: str,
+    provider: str = "local",
+    now_fn: Callable[[], datetime] = real_now,
+    **action_kwargs,
+) -> Services:
     db = Database(database_path)
-    ensure_seeded(db)
+    ensure_seeded(db, now_fn)
     return Services(
         db=db,
         repo=make_repo(db, provider),
-        clock=DemoClock(db),
+        clock=DemoClock(db, now_fn),
         actions=PendingActions(db, **action_kwargs),
         commitments=Commitments(db),
         alerts=Alerts(db),
@@ -67,6 +81,7 @@ def get_services() -> Services:
     global _services
     if _services is None:
         _services = build_services(settings.database_path, settings.business_data_provider)
+    _services.ensure_current_day()
     return _services
 
 

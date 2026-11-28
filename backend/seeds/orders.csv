@@ -1,7 +1,7 @@
-id,customer,product_id,quantity,order_date,fulfilment_date,channel,status
-ORD-1001,Priya Reddy,cake_1kg,1,2026-11-28,2026-12-01,whatsapp,confirmed
-ORD-1002,Hitech City Office,cupcake,18,2026-11-29,2026-12-01,phone,confirmed
-ORD-1003,Anil Kumar,cookie,40,2026-11-30,2026-12-01,walk_in,confirmed
-ORD-1004,Sneha's Birthday,cupcake,12,2026-11-30,2026-12-02,whatsapp,confirmed
-ORD-1005,Green Valley School,cupcake,12,2026-11-30,2026-12-02,phone,confirmed
-ORD-0990,Rahul Verma,cake_1kg,1,2026-11-24,2026-11-25,phone,fulfilled
+id,customer,product_id,quantity,order_offset_days,fulfilment_offset_days,channel,status
+ORD-1001,Priya Reddy,cake_1kg,1,-3,0,whatsapp,confirmed
+ORD-1002,Hitech City Office,cupcake,18,-2,0,phone,confirmed
+ORD-1003,Anil Kumar,cookie,40,-1,0,walk_in,confirmed
+ORD-1004,Sneha's Birthday,cupcake,12,-1,1,whatsapp,confirmed
+ORD-1005,Green Valley School,cupcake,12,-1,1,phone,confirmed
+ORD-0990,Rahul Verma,cake_1kg,1,-7,-6,phone,fulfilled

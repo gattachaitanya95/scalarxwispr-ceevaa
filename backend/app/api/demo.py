@@ -26,7 +26,8 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
     alerts = svc.alerts.list()
     return {
         "business": BUSINESS,
-        "clock": {"now": svc.clock.now().isoformat(), "today": today.isoformat(), "simulated": True},
+        "clock": {"now": svc.clock.now().isoformat(), "today": today.isoformat(),
+                  "simulated": svc.clock.offset().total_seconds() > 0},
         "capabilities": capabilities(),
         "products": [p.model_dump(mode="json") for p in repo.list_products()],
         "inventory": [i.model_dump(mode="json") for i in repo.list_ingredients()],
@@ -51,12 +52,27 @@ def list_tools() -> list[dict]:
 class ClockRequest(BaseModel):
     advance_minutes: int | None = Field(None, gt=0, le=60 * 24 * 7)
     set_to: datetime | None = None
+    past_deadline: bool = False  # jump 10 minutes past the next monitored (or promised) delivery time
+
+
+def next_deadline(svc: Services) -> datetime | None:
+    """Earliest active commitment deadline, else the earliest open purchase's promised time."""
+    deadlines = [c.deadline for c in svc.commitments.list(status="active")]
+    if not deadlines:
+        deadlines = [p.expected_at for p in svc.repo.list_purchases(open_only=True)]
+    return min(deadlines) if deadlines else None
 
 
 @router.post("/demo/clock")
 async def move_clock(body: ClockRequest, svc: Services = Depends(get_services)) -> dict:
     """Developer-only simulated time jump. Runs due checks immediately afterwards."""
-    if body.set_to is not None:
+    if body.past_deadline:
+        deadline = next_deadline(svc)
+        if deadline is None:
+            raise HTTPException(422, "There is no open delivery to jump past")
+        target = deadline + timedelta(minutes=10)
+        now = svc.clock.set(target) if target > svc.clock.now() else svc.clock.now()
+    elif body.set_to is not None:
         target = body.set_to if body.set_to.tzinfo else body.set_to.replace(tzinfo=IST)
         if target < svc.clock.now():
             raise HTTPException(422, "The demo clock can only move forward (use reset to start over)")

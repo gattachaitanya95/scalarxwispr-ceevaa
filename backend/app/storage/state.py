@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel
@@ -10,32 +11,51 @@ from pydantic import BaseModel
 from .db import Database
 
 IST = timezone(timedelta(hours=5, minutes=30))
-DEMO_START = datetime(2026, 12, 1, 8, 0, tzinfo=IST)  # Tuesday morning in Hyderabad
+
+
+def real_now() -> datetime:
+    """Current wall-clock time in India (the demo business's time zone)."""
+    return datetime.now(IST)
 
 
 class DemoClock:
-    """Business time for the demo. It only moves when advanced (developer control),
-    so every run is reproducible. Real wall-clock time is never used for business logic."""
+    """Business time = real IST time + a developer offset.
 
-    KEY = "demo_now"
+    The demo runs on today's real date; the offset only exists so a presenter can
+    jump ahead (e.g. past a supplier deadline) without waiting. It never goes backwards.
+    `now_fn` is injectable so tests can pin "today".
+    """
 
-    def __init__(self, db: Database):
+    KEY = "clock_offset_seconds"
+
+    def __init__(self, db: Database, now_fn: Callable[[], datetime] = real_now):
         self.db = db
+        self.now_fn = now_fn
+
+    def offset(self) -> timedelta:
+        row = self.db.one("SELECT value FROM meta WHERE key = ?", (self.KEY,))
+        return timedelta(seconds=float(row["value"])) if row else timedelta(0)
 
     def now(self) -> datetime:
-        row = self.db.one("SELECT value FROM meta WHERE key = ?", (self.KEY,))
-        return datetime.fromisoformat(row["value"]) if row else DEMO_START
+        return (self.now_fn() + self.offset()).astimezone(IST).replace(microsecond=0)
 
     def today(self):
         return self.now().date()
 
+    def real_today(self):
+        return self.now_fn().astimezone(IST).date()
+
     def set(self, value: datetime) -> datetime:
         if value.tzinfo is None:
             value = value.replace(tzinfo=IST)
+        current = self.now()
+        if value < current:
+            raise ValueError("The demo clock can only move forward")
+        offset = self.offset() + (value - current)
         self.db.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (self.KEY, value.isoformat())
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (self.KEY, str(offset.total_seconds()))
         )
-        return value
+        return self.now()
 
     def advance(self, minutes: int) -> datetime:
         if minutes <= 0:

@@ -1,28 +1,36 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { AlertInbox } from "./components/AlertInbox";
+import { AlertList } from "./components/AlertInbox";
 import { BusinessPanel } from "./components/BusinessPanel";
 import { Composer } from "./components/Composer";
 import { GuidedActions, type GuidedStep } from "./components/GuidedActions";
 import { Header } from "./components/Header";
-import { Transcript } from "./components/Transcript";
-import { VoiceHero } from "./components/VoiceHero";
+import { KeyIcon } from "./components/Icons";
+import { MicButton } from "./components/MicButton";
+import { Session } from "./components/Session";
+import { Sidebar, type SidebarTab } from "./components/Sidebar";
 import { type AppEvent, useEvents } from "./hooks/useEvents";
 import { useSpeech } from "./hooks/useSpeech";
-import { type Alert, ApiError, type ChatResponse, type DemoState, type Intent, api } from "./lib/api";
+import { useSpeechInput } from "./hooks/useSpeechInput";
+import { type Alert, ApiError, type ClockResult, type DemoState, type Intent, api } from "./lib/api";
 import { conversationReducer, initialConversation } from "./lib/conversation";
+import { isLikelyEcho, micState } from "./lib/mic";
 
-type Tab = "chat" | "business";
+const WIDE = "(min-width: 1024px)";
 
 export default function App() {
   const [state, setState] = useState<DemoState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [conv, dispatch] = useReducer(conversationReducer, initialConversation);
   const [completed, setCompleted] = useState<Set<string>>(new Set());
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [tab, setTab] = useState<Tab>("chat");
-  const [toast, setToast] = useState<Alert | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [tab, setTab] = useState<SidebarTab>("overview");
+  const [typing, setTyping] = useState(false);
+  const [showSources, setShowSources] = useState(false);
+  const [interim, setInterim] = useState("");
   const speech = useSpeech();
   const hydrated = useRef(false);
+  const busyRef = useRef(false);
+  busyRef.current = conv.busy;
 
   const refresh = useCallback(async () => {
     try {
@@ -44,25 +52,18 @@ export default function App() {
 
   const now = () => state?.clock.now ?? new Date().toISOString();
 
-  const showAlert = useCallback(
+  const announce = useCallback(
     (alert: Alert) => {
       dispatch({ type: "alert", alert });
-      setToast(alert);
-      speech.speak(alert.message);
+      speech.speak(alert.message, alert.data?.speech as string | undefined);
     },
     [speech],
   );
 
   const link = useEvents((event: AppEvent) => {
-    if (event.type === "alert.created") showAlert(event.alert);
+    if (event.type === "alert.created") announce(event.alert);
     if (event.type === "state.changed" || event.type === "clock.changed" || event.type === "alert.created") void refresh();
   });
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 7000);
-    return () => window.clearTimeout(t);
-  }, [toast]);
 
   const run = useCallback(
     async (ownerText: string, body: { message?: string; intent?: Intent; args?: Record<string, unknown> }) => {
@@ -70,17 +71,15 @@ export default function App() {
       dispatch({ type: "busy", busy: true });
       speech.stop();
       try {
-        const response: ChatResponse = await api.chat(body);
+        const response = await api.chat(body);
         dispatch({ type: "reply", response, at: now() });
         const confirm = response.tool_calls.find((c) => c.name === "confirm_pending_action");
         const cancel = response.tool_calls.find((c) => c.name === "cancel_pending_action");
         if (confirm?.ok) dispatch({ type: "resolve", pendingId: String(confirm.args.pending_action_id), status: "confirmed" });
         if (cancel?.ok) dispatch({ type: "resolve", pendingId: String(cancel.args.pending_action_id), status: "cancelled" });
-        speech.speak(response.reply);
-        return response;
+        speech.speak(response.reply, response.speech);
       } catch (e) {
-        dispatch({ type: "error", text: e instanceof ApiError ? e.message : "Could not reach Ceevaa. Is the backend running?", at: now() });
-        return null;
+        dispatch({ type: "error", text: e instanceof ApiError ? e.message : "Ceevaa se connect nahi ho paaya. Backend chal raha hai?", at: now() });
       } finally {
         dispatch({ type: "busy", busy: false });
         void refresh();
@@ -90,16 +89,55 @@ export default function App() {
     [speech, refresh, state?.clock.now],
   );
 
-  const onStep = async (step: GuidedStep) => {
-    setTab("chat");
-    const response = await run(step.message, { intent: step.intent, args: step.args, message: step.message });
-    if (response) setCompleted((done) => new Set(done).add(step.key));
+  // Keyless voice input: browser speech recognition, with echo filtering and barge-in.
+  const mic = useSpeechInput({
+    onInterim: (text) => {
+      if (speech.speaking && text && !isLikelyEcho(text, speech.currentText())) speech.stop(); // owner barged in
+      setInterim(speech.speaking && isLikelyEcho(text, speech.currentText()) ? "" : text);
+    },
+    onFinal: (text) => {
+      setInterim("");
+      if (speech.speaking) {
+        if (isLikelyEcho(text, speech.currentText())) return; // our own voice through the speakers
+        speech.stop();
+      }
+      if (busyRef.current) return;
+      void run(text, { message: text });
+    },
+  });
+
+  const voice = state?.capabilities.voice;
+  const mState = micState({ supported: mic.supported, active: mic.active, busy: conv.busy, speaking: speech.speaking });
+
+  const onMic = () => {
+    if (!mic.supported) {
+      setTyping(true);
+      return;
+    }
+    if (speech.speaking) {
+      speech.stop(); // tap to interrupt
+      if (!mic.active) mic.start();
+      return;
+    }
+    mic.toggle();
   };
 
-  const clockAction = async (action: () => Promise<{ now: string; check?: { alerts: Alert[] } }>) => {
+  const openSidebar = (next: SidebarTab) => {
+    setTab(next);
+    setSidebarOpen(true);
+  };
+
+  const onStep = async (step: GuidedStep) => {
+    if (!window.matchMedia(WIDE).matches) setSidebarOpen(false);
+    await run(step.message, { intent: step.intent, args: step.args, message: step.message });
+    setCompleted((done) => new Set(done).add(step.key));
+  };
+
+  const clockAction = async (action: () => Promise<ClockResult>) => {
     try {
       const result = await action();
-      result.check?.alerts.forEach(showAlert);
+      result.check?.alerts.forEach(announce);
+      if (!window.matchMedia(WIDE).matches) setSidebarOpen(false);
     } catch (e) {
       dispatch({ type: "error", text: e instanceof Error ? e.message : "Clock change failed", at: now() });
     }
@@ -108,14 +146,19 @@ export default function App() {
 
   const onReset = async () => {
     speech.stop();
+    mic.stop();
     await api.reset();
     dispatch({ type: "clear" });
     setCompleted(new Set());
-    setToast(null);
     void refresh();
   };
 
-  if (!state) {
+  const readAlert = async (id: number) => {
+    await api.readAlert(id);
+    void refresh();
+  };
+
+  if (!state || !voice) {
     return (
       <div className="grid h-full place-items-center p-6 text-center text-sm text-muted">
         {loadError ? `Cannot reach the Ceevaa backend: ${loadError}` : "Loading Sweet Crumbs Bakery…"}
@@ -123,113 +166,96 @@ export default function App() {
     );
   }
 
-  const busy = conv.busy;
-  const voice = state.capabilities.voice;
+  const hasSession = conv.turns.length > 0;
+  const modeLabel = voice.configured
+    ? "Gemini key found · live AI voice arrives next"
+    : `Browser speech · not AI${speech.hindi ? " · Hindi voice" : ""}`;
 
   return (
-    <div className="min-h-full">
-      <Header
-        liveVoice={voice.configured}
-        clockNow={state.clock.now}
-        unread={state.unread_alerts}
-        link={link}
-        speechSupported={speech.supported}
-        speechOn={speech.enabled}
-        onToggleSpeech={speech.toggle}
-        onOpenAlerts={() => setInboxOpen(true)}
-      />
+    <div className="flex min-h-full">
+      <div className="flex h-screen min-w-0 flex-1 flex-col">
+        <Header
+          clockNow={state.clock.now}
+          simulated={state.clock.simulated}
+          unread={state.unread_alerts}
+          link={link}
+          speechSupported={speech.supported}
+          speechOn={speech.enabled}
+          sidebarOpen={sidebarOpen}
+          onToggleSpeech={speech.toggle}
+          onToggleSidebar={() => (sidebarOpen ? setSidebarOpen(false) : openSidebar(state.unread_alerts ? "alerts" : tab))}
+        />
 
-      <main className="mx-auto grid max-w-6xl gap-4 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="space-y-4">
-          <VoiceHero configured={voice.configured} reason={voice.reason} />
-
-          <div className="grid grid-cols-2 rounded-xl border border-line bg-surface p-1 lg:hidden" role="tablist">
-            {(["chat", "business"] as Tab[]).map((t) => (
-              <button
-                key={t}
-                role="tab"
-                aria-selected={tab === t}
-                onClick={() => setTab(t)}
-                className={`rounded-lg py-1.5 text-sm font-semibold ${tab === t ? "bg-accent text-accent-ink" : "text-muted"}`}
-              >
-                {t === "chat" ? "Conversation" : "Business"}
-              </button>
-            ))}
+        <main className="mx-auto flex w-full max-w-xl flex-1 flex-col overflow-hidden px-4">
+          <div className={`shrink-0 transition-all ${hasSession ? "pt-1" : "flex flex-1 items-center justify-center pb-16"}`}>
+            <MicButton state={mState} interim={interim} modeLabel={modeLabel} compact={hasSession} onPress={onMic} />
           </div>
 
-          <section className={`card flex flex-col overflow-hidden ${tab === "chat" ? "" : "hidden lg:flex"}`}>
-            <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-              <h2 className="text-sm font-bold">Conversation</h2>
-              <span className="text-xs text-muted">
-                {speech.supported && speech.enabled ? "Browser voice · not AI" : "Text replies"} · Hindi-English
-              </span>
-            </div>
-            <div className="h-[46vh] min-h-[320px] overflow-y-auto lg:h-[50vh]">
-              <Transcript
+          {mic.error && <p className="mt-2 text-center text-sm text-crit">{mic.error}</p>}
+          {!voice.configured && !hasSession && (
+            <button onClick={() => openSidebar("demo")} className="mx-auto mb-4 inline-flex items-center gap-1.5 text-xs text-muted hover:text-ink">
+              <KeyIcon className="h-3.5 w-3.5" /> No AI key: browser voice demo. Story prompts are in the sidebar.
+            </button>
+          )}
+
+          {hasSession && (
+            <div className="mt-3 min-h-0 flex-1 overflow-y-auto border-t border-line pb-4 pt-3">
+              <Session
                 turns={conv.turns}
-                busy={busy}
-                onConfirm={(id) => run("Haan, record karo", { intent: "confirm", args: { pending_action_id: id }, message: "Haan" })}
-                onCancel={(id) => run("Nahi", { intent: "cancel", args: { pending_action_id: id }, message: "Nahi" })}
+                busy={conv.busy}
+                showSources={showSources}
                 resolvedAlerts={new Set(state.alerts.filter((a) => a.read_at).map((a) => a.id))}
+                onConfirm={(id) => run("Haan", { intent: "confirm", args: { pending_action_id: id }, message: "Haan" })}
+                onCancel={(id) => run("Nahi", { intent: "cancel", args: { pending_action_id: id }, message: "Nahi" })}
                 onDeliveryArrived={async (alertId) => {
                   await api.readAlert(alertId);
                   await run("Haan, delivery aa gayi", { intent: "record_receipt", message: "Haan, delivery aa gayi" });
                 }}
-                onDismissAlert={async (id) => {
-                  await api.readAlert(id);
-                  void refresh();
-                }}
-                onSpeak={speech.supported ? (text) => speech.speak(text) : undefined}
+                onDismissAlert={readAlert}
               />
             </div>
-            <Composer disabled={busy} onSend={(text) => run(text, { message: text })} />
-          </section>
+          )}
 
-          <div className={tab === "chat" ? "" : "hidden lg:block"}>
+          <div className="shrink-0 pb-3">
+            {typing ? (
+              <div className="-mx-4">
+                <Composer disabled={conv.busy} onSend={(text) => run(text, { message: text })} />
+              </div>
+            ) : (
+              <button onClick={() => setTyping(true)} className="mx-auto block py-2 text-xs text-muted hover:text-ink">
+                ⌨ Type instead
+              </button>
+            )}
+          </div>
+        </main>
+      </div>
+
+      <Sidebar open={sidebarOpen} tab={tab} unread={state.unread_alerts} onTab={setTab} onClose={() => setSidebarOpen(false)}>
+        {tab === "overview" && <BusinessPanel state={state} />}
+        {tab === "alerts" && <AlertList alerts={state.alerts} onRead={readAlert} />}
+        {tab === "demo" && (
+          <div className="space-y-4">
             <GuidedActions
-              disabled={busy}
+              disabled={conv.busy}
               completed={completed}
               onStep={onStep}
-              onJumpToEvening={() => clockAction(() => api.setClock(`${state.clock.today}T18:10:00+05:30`))}
+              onJumpPastDeadline={() => clockAction(api.jumpPastDeadline)}
               onAdvanceHour={() => clockAction(() => api.advanceClock(60))}
               onReset={onReset}
             />
+            <div className="space-y-2 rounded-xl border border-line p-3 text-xs text-muted">
+              <div className="label">Voice</div>
+              <div>Input: {mic.supported ? "browser speech recognition (en-IN), not AI" : "not supported here (use Chrome or Edge)"}</div>
+              <div>Output: {speech.voiceName ? `${speech.voiceName}${speech.hindi ? " (Hindi, reads Devanagari)" : " (no Hindi voice found)"}` : "no browser voice"}</div>
+              {!speech.hindi && speech.supported && <div className="text-warn">For a natural Hindi voice, open this page in Microsoft Edge.</div>}
+              <label className="flex items-center gap-2 pt-1 text-ink">
+                <input type="checkbox" checked={showSources} onChange={(e) => setShowSources(e.target.checked)} />
+                Show data sources under replies
+              </label>
+            </div>
           </div>
-        </div>
-
-        <aside className={tab === "business" ? "" : "hidden lg:block"}>
-          <BusinessPanel state={state} />
-        </aside>
-      </main>
-
-      <footer className="mx-auto max-w-6xl px-4 pb-8 pt-2 text-center text-[11px] text-muted">
-        Ceevaa prototype · fictional bakery data · numbers computed by deterministic business rules, never by the AI
-      </footer>
-
-      {toast && (
-        <button
-          onClick={() => {
-            setToast(null);
-            setTab("chat");
-          }}
-          className={`fixed inset-x-4 top-16 z-30 mx-auto max-w-md rounded-2xl border p-3 text-left text-sm shadow-lg animate-rise sm:bottom-4 sm:left-auto sm:right-4 sm:top-auto ${
-            toast.severity === "critical" ? "border-crit/40 bg-crit-soft" : toast.severity === "warning" ? "border-warn/40 bg-warn-soft" : "border-info/30 bg-info-soft"
-          }`}
-        >
-          <div className="font-semibold">{toast.title}</div>
-          <div className="mt-0.5 line-clamp-2 text-muted">{toast.message}</div>
-        </button>
-      )}
-
-      <AlertInbox
-        open={inboxOpen}
-        alerts={state.alerts}
-        onClose={() => setInboxOpen(false)}
-        onRead={async (id) => {
-          await api.readAlert(id);
-          void refresh();
-        }}
-      />
+        )}
+      </Sidebar>
     </div>
   );
 }

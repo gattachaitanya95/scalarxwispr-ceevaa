@@ -8,7 +8,7 @@ from app.domain.impact import assess_inventory_impact
 from app.domain.inventory import record_consumption
 from app.storage.seed import load_seed
 
-from .conftest import NOW, TODAY, WEDNESDAY
+from .conftest import DEMO_NOW, NOW, TODAY, WEDNESDAY
 
 
 def consume_bulk_cake_butter(repo, key="act-bulk-cake-1"):
@@ -151,7 +151,7 @@ def test_unknown_ingredient_rejected(repo):
 def test_reset_restores_seed_state(db, repo):
     consume_bulk_cake_butter(repo)
     repo.record_receipt("PO-501", 400, NOW)
-    load_seed(db)
+    load_seed(db, DEMO_NOW)
     assert repo.get_ingredient("butter").stock_g == 2400
     assert repo.get_purchase("PO-501").received_g == 0
     assert repo.list_movements() == []

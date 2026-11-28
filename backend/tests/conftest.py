@@ -13,10 +13,13 @@ WEDNESDAY = date(2026, 12, 2)
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=IST)
 
 
+DEMO_NOW = datetime(2026, 12, 1, 8, 0, tzinfo=IST)  # pinned "today" so tests are deterministic
+
+
 @pytest.fixture
 def db():
     database = Database(":memory:")
-    load_seed(database)
+    load_seed(database, DEMO_NOW)
     return database
 
 
@@ -45,7 +48,7 @@ def wall():
 
 @pytest.fixture
 def svc(wall):
-    services = build_services(":memory:", clock=wall)
+    services = build_services(":memory:", now_fn=lambda: DEMO_NOW, clock=wall)
     override_services(services)
     yield services
     override_services(None)

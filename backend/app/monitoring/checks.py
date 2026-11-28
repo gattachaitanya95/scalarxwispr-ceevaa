@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 
 from ..agent import hinglish
+from ..agent.speech import to_speech
 from ..agent.format import clock_time, grams, ingredient_name, product_name
 from ..business_data.base import BusinessDataError
 from ..business_data.models import Purchase
@@ -128,6 +129,7 @@ def _missed_delivery_alert(svc: "Services", commitment: Commitment, purchase: Pu
         message=message,
         data={
             "message_en": " ".join(parts),
+            "speech": to_speech(message),
             "language": hinglish.LANGUAGE,
             "purchase_id": purchase.id,
             "outstanding_g": purchase.outstanding_g,

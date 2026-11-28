@@ -4,6 +4,7 @@ import { conversationReducer, initialConversation, openPending } from "./convers
 
 const reply = (over: Partial<ChatResponse> = {}): ChatResponse => ({
   reply: "ok",
+  speech: "ठीक",
   intent: "briefing",
   language: "hi-en",
   tool_calls: [],

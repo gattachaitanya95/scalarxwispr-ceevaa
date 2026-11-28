@@ -159,3 +159,13 @@ milestone until the gate passes. Commit at every gate.
 | 30 Nov afternoon | Record video, pitch deck, submit. S1 only if everything else is done |
 
 **Cut order if time runs short:** S1 → reconnect polish (M7) → source-details disclosure → Vitest. Never cut: the keyless story, confirmation and idempotency, barge-in.
+
+## 5. Revision after M4 review (28 Nov 2026)
+
+| Topic | Decision |
+|---|---|
+| Layout | Voice-first: one big mic + session captions on the main screen; business details, alerts and demo controls moved to a sidebar (docked on desktop, sheet on phones), closed by default |
+| Keyless voice input | Browser speech recognition (Chrome/Edge, en-IN), labelled "not AI"; matcher also accepts Hindi script |
+| Hindi speech | Replies carry a Devanagari `speech` rendering (closed vocabulary, `agent/speech.py`); browser picks the best Hindi voice (Edge neural first). Natural Hindi still comes from Gemini Live in M5 |
+| Date | Demo runs on the real current date (IST); seed CSVs are relative; developer clock = real time + offset; a new day resets the demo |
+| Late demos | Today's pending delivery is due 6 PM, or now + 2 h (rounded to 15 min) when the demo starts after 4 PM |

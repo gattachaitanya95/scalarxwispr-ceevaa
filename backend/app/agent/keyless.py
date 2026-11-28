@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from . import hinglish
+from .speech import to_speech
 from .tools import ToolResult, execute
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ class ChatReply(BaseModel):
     intent: str | None
     mode: str = "keyless"
     language: str = hinglish.LANGUAGE
+    speech: str = ""  # Devanagari rendering of `reply` for Hindi text-to-speech
     tool_calls: list[ToolCallTrace] = Field(default_factory=list)
     pending_action: dict[str, Any] | None = None
     data: dict[str, Any] = Field(default_factory=dict)
@@ -68,6 +70,23 @@ INGREDIENT_WORDS = {
     "flour": "flour", "maida": "flour", "sugar": "sugar", "cheeni": "sugar", "chini": "sugar",
     "egg": "eggs", "eggs": "eggs", "anda": "eggs", "ande": "eggs", "cocoa": "cocoa",
 }
+DEVANAGARI_INGREDIENTS = {"बटर": "butter", "मक्खन": "butter", "मैदा": "flour", "चीनी": "sugar", "अंडे": "eggs"}
+DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+# Normalise common Hindi-script words to the Roman forms the matcher understands.
+DEVANAGARI_WORDS = {
+    "किलोग्राम": "kg", "किलो": "kg", "ग्राम": "g", "हाँ": "haan", "हां": "haan", "जी हाँ": "haan", "नहीं": "nahi",
+    "नही": "nahi", "मॉनिटर": "monitor", "ट्रैक": "track", "याद": "yaad", "क्यों": "kyun", "अपडेट": "update",
+    "ब्रीफिंग": "briefing", "आ गई": "aa gaya", "आ गया": "aa gaya", "यूज़": "use", "यूज": "use", "रिस्क": "risk",
+    "केक": "cake", "कपकेक": "cupcake", "बल्क": "bulk", "चेक": "check", "डिलीवरी": "delivery",
+}
+
+
+def normalise(text: str) -> str:
+    """Map Devanagari words/digits from speech recognition onto the Roman vocabulary."""
+    out = text.translate(DEVANAGARI_DIGITS)
+    for hindi, roman in sorted({**DEVANAGARI_WORDS, **DEVANAGARI_INGREDIENTS}.items(), key=lambda kv: -len(kv[0])):
+        out = out.replace(hindi, f" {roman} ")
+    return re.sub(r"\s+", " ", out).strip()
 QTY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|kgs|kilo|kilos|g|gm|gms|gram|grams)\b")
 YES = re.compile(r"^\s*(yes|yeah|yep|haan|haa|han|ha|ji|ji haan|confirm|confirmed|ok|okay|theek hai|thik hai|sure|avunu)\b")
 NO = re.compile(r"^\s*(no|nope|nahi|nahin|nako|cancel|mat|vaddu)\b")
@@ -88,7 +107,7 @@ def usage_reason(t: str) -> str:
 
 
 def detect(text: str) -> tuple[str | None, dict[str, Any]]:
-    t = text.lower().strip()
+    t = normalise(text).lower().strip()
     if YES.match(t):
         return "confirm", {}
     if NO.match(t):
@@ -201,4 +220,4 @@ def handle(svc: "Services", intent: str | None, args: dict[str, Any], text: str 
     else:
         intent = None
         reply = hinglish.UNSUPPORTED
-    return ChatReply(reply=reply, intent=intent, tool_calls=turn.calls, pending_action=pending)
+    return ChatReply(reply=reply, speech=to_speech(reply), intent=intent, tool_calls=turn.calls, pending_action=pending)

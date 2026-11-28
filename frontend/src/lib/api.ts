@@ -123,6 +123,8 @@ export interface ToolCall {
 
 export interface ChatResponse {
   reply: string;
+  /** Devanagari rendering of `reply` for Hindi text-to-speech. */
+  speech: string;
   intent: string | null;
   language: string;
   tool_calls: ToolCall[];
@@ -140,6 +142,11 @@ export type Intent =
   | "track_supplier"
   | "record_receipt"
   | "run_check";
+
+export interface ClockResult {
+  now: string;
+  check: { alerts: Alert[] };
+}
 
 export class ApiError extends Error {}
 
@@ -168,8 +175,8 @@ export const api = {
   state: () => request<DemoState>("/api/demo/state"),
   chat: (body: { message?: string; intent?: Intent; args?: Record<string, unknown> }) =>
     post<ChatResponse>("/api/chat", body),
-  advanceClock: (minutes: number) => post<{ now: string }>("/api/demo/clock", { advance_minutes: minutes }),
-  setClock: (iso: string) => post<{ now: string }>("/api/demo/clock", { set_to: iso }),
+  advanceClock: (minutes: number) => post<ClockResult>("/api/demo/clock", { advance_minutes: minutes }),
+  jumpPastDeadline: () => post<ClockResult>("/api/demo/clock", { past_deadline: true }),
   reset: () => post<{ ok: boolean }>("/api/demo/reset"),
   readAlert: (id: number) => post<{ ok: boolean }>(`/api/alerts/${id}/read`),
 };
