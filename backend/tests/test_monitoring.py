@@ -94,3 +94,17 @@ def test_alert_is_logged_in_conversation_history(svc):
     alert = check_due_commitments(svc).alerts[0]
     logged = [m for m in svc.conversations.messages(conv.id) if m["speaker"] == "alert"]
     assert len(logged) == 1 and logged[0]["source_refs"] == [f"alert:{alert.id}"]
+
+
+def test_a_deadline_already_passed_is_refused_not_alerted_at_once(svc):
+    """At 10 PM, 'remind me if not by six' must make Ceevaa ask again, not fire an alert immediately."""
+    svc.clock.set(datetime(2026, 12, 1, 18, 30, tzinfo=IST))
+    result = execute(svc, "create_monitoring_commitment", {"purchase_id": "PO-501", "deadline": "6"})
+    assert not result.ok
+    assert "already passed" in result.summary and "later time" in result.summary
+    assert svc.commitments.list(status="active") == []
+    assert check_due_commitments(svc).alerts == []
+    # Without a time the supplier's promise is used (as long as it is still ahead).
+    po = svc.repo.get_purchase("PO-501")
+    if po.expected_at > svc.clock.now():
+        assert execute(svc, "create_monitoring_commitment", {"purchase_id": "PO-501"}).ok

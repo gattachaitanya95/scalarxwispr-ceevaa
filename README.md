@@ -15,6 +15,15 @@ docker compose up --build
 
 Open **http://localhost:3000** in **Chrome or Edge**. No `.env` file and no API keys are needed.
 
+For **live AI voice** (Gemini Live), add a key and rebuild:
+
+```bash
+cp .env.example .env        # then set GEMINI_API_KEY=...
+docker compose up --build
+```
+
+The header then shows *“Gemini Live · AI voice”* instead of *“Browser speech · not AI”*.
+
 - Interactive API docs: http://localhost:3000/api/docs
 - Start over any time with **Reset demo** (sidebar → Demo), or `docker compose down -v` for a fresh volume
 
@@ -34,10 +43,11 @@ left **history** panel (grouped Aaj / Kal / Purani, titled by your first sentenc
   has expired (a “haan” can never confirm something proposed in another conversation).
 - Alerts that fire while nobody is talking wait in the inbox and open the next conversation.
 
-## Try the story (keyless, about 2 minutes)
+## Try the story (about 2 minutes, with or without a key)
 
 Tap the mic and speak, use **Type instead**, or tap the **Story prompts** in sidebar → Demo.
-Every number is computed live from the data; nothing is scripted.
+Every number is computed live from the data; nothing is scripted. Keyless mode understands these phrases;
+with a Gemini key you can say them any way you like.
 
 | Step | Say (or type) | Expected result |
 |---|---|---|
@@ -50,6 +60,8 @@ Every number is computed live from the data; nothing is scripted.
 | 7 | “Haan, aa gayi”, then “haan” | Receipt recorded → butter 2.2 kg → capacity 110 → back on track |
 
 The delivery is due at 6 PM, or 2 hours from now if you start after 4 PM, so the story works at any hour.
+If you name a time that has already passed (“chhe baje tak” at 10 PM), Ceevaa says so and offers the supplier's
+promised time instead of raising the alert straight away.
 Variations: “200 g butter use hua cake ke liye” (no risk) or “2 kg butter use hua” (bookings at risk → **critical** alert).
 
 ## Voice without keys (honest by design)
@@ -60,22 +72,39 @@ Variations: “200 g butter use hua cake ke liye” (no risk) or “2 kg butter 
 | Speaking | The browser's speech synthesis, reading a **Devanagari** version of each reply with a Hindi voice | Captions stay in Roman Hinglish. **Edge** has natural Hindi voices (Microsoft Swara/Madhur); Chrome uses Google हिन्दी. The voice in use is shown in sidebar → Demo |
 | Interrupting | Start talking (or tap the mic) while Ceevaa speaks: the reply stops and your new words are taken | Headphones work best: browsers do not echo-cancel their own speech, so Ceevaa filters out its own words |
 
+## Live voice (with `GEMINI_API_KEY`)
+
+One tap on the mic opens a streaming session with **Gemini Live** (native audio, Hindi-English):
+
+- **The key never reaches the browser.** The browser gets a single-use token (60 s, signed with `SESSION_SECRET`),
+  opens `WS /api/voice/ws`, and the backend relays 16 kHz mic audio to Gemini and 24 kHz speech back.
+- **Same tools, same rules.** Gemini calls the typed business tools on the server; it never computes numbers itself.
+  Stock changes are read back and wait for a clear “haan” before `confirm_pending_action` runs.
+- **Interrupt any time.** Talk over Ceevaa and her audio stops at once.
+- **Alerts are spoken.** A missed supplier deadline is sent into the open session, and Ceevaa tells you without being asked.
+- **Captions in Roman Hinglish** for both sides, saved to the conversation (audio is not stored).
+- **Echo protection.** Browser echo cancellation, an echo gate that only passes your voice when it is clearly
+  louder than Ceevaa's leaking back into the mic, and a rule to ask *“Maaf kijiye, phir se boliye?”* for anything
+  that isn't Hindi or English. **Headphones** are still the most reliable setup for a demo.
+
+Known limits: if the connection drops, the session ends and you tap the mic again (no automatic reconnect);
+any unconfirmed change from the dropped session expires, so nothing is applied twice.
+
 ## What is real vs. what needs keys
 
 | | Keyless (default) | With `GEMINI_API_KEY` |
 |---|---|---|
 | Business data, calculations, stock updates, confirmations, monitoring, alerts | ✅ real | ✅ same tools |
 | Understanding | Story phrases + guided prompts | Free-form Hindi / English / mixed |
-| Voice | Browser speech in and out (labelled, not AI) | Gemini Live native audio: natural Hindi, streaming, barge-in |
-
-To enable live voice: `cp .env.example .env`, set `GEMINI_API_KEY`, then `docker compose up --build`.
+| Voice | Browser speech in and out (labelled, not AI) | Gemini Live native audio: natural Hindi, streaming, barge-in, spoken alerts |
 
 ## Architecture
 
 ```
-Browser (React + TS + Vite + Tailwind)  ──►  Nginx :3000  ──►  FastAPI :8000
-  transcript · guided demo · business panel     /api/* + WebSocket      │
-  alert inbox · browser read-aloud              upgrade proxy           ├── agent/tools.py      typed tools (validate → compute → explain)
+Browser (React + TS + Vite + Tailwind)  ──►  Nginx :3000  ──►  FastAPI :8000                              ┌──► Gemini Live
+  mic worklet (16 kHz PCM) · echo gate          /api/* + WebSocket      │                                   │   (audio + tool calls)
+  PCM player · captions · sidebar               upgrade proxy           ├── voice/              live relay ─┘ · tokens · prompt · romanize
+                                                                        ├── agent/tools.py      typed tools (validate → compute → explain)
                                                                         ├── agent/keyless.py    deterministic guided assistant
   ◄── /api/events WebSocket (alerts, state) ────────────────────────────├── agent/hinglish.py   owner-facing Hindi-English replies
                                                                         ├── domain/             capacity · forecast · impact · briefing
@@ -100,8 +129,8 @@ Design rules the code enforces:
 ## Tests
 
 ```bash
-docker compose exec backend pytest -v      # 95 backend tests: rules, tools, monitoring, API story, real date, Hindi speech, conversations
-cd frontend && npm ci && npm test          # UI state + formatting (also run inside the Docker build)
+docker compose exec backend pytest -v      # 126 backend tests: rules, tools, monitoring, API story, real date, Hindi speech, conversations, live relay
+cd frontend && npm ci && npm test          # 34 UI tests: state, formatting, mic logic, audio + echo gate (also run inside the Docker build)
 ```
 
 ## Configuration (`.env.example`)
@@ -110,7 +139,9 @@ cd frontend && npm ci && npm test          # UI state + formatting (also run ins
 |---|---|---|
 | `BUSINESS_DATA_PROVIDER` | `local` | `local` (keyless SQLite snapshot) or `google_sheets` (planned) |
 | `GEMINI_API_KEY` | empty | Enables live voice |
-| `GEMINI_LIVE_MODEL`, `GEMINI_VOICE` | empty | Optional model/voice overrides |
+| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Live voice model |
+| `GEMINI_VOICE` | `Kore` | Live voice |
+| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Converts Hindi-script captions to Roman Hinglish |
 | `GOOGLE_SHEET_ID`, `GOOGLE_CREDENTIALS_FILE` | empty | Google Sheets mode (credentials mounted, never committed) |
 | `SESSION_SECRET` | auto | Signs short-lived voice session tokens |
 
@@ -121,7 +152,8 @@ docker-compose.yml       one-command launch (frontend :3000 → backend :8000)
 backend/seeds/*.csv      bakery snapshot (same logical tabs as the Google Sheet)
 backend/app/             FastAPI app (see architecture above)
 backend/tests/           pytest suite
-frontend/src/            React app: components/, hooks/ (events socket, speech), lib/ (API client, state)
+frontend/src/            React app: components/, hooks/ (events socket, speech, live voice), lib/ (API client, state, audio)
+frontend/public/worklets mic capture worklet (resamples to 16 kHz PCM16)
 PLAN.md                  milestones and decisions
 ```
 

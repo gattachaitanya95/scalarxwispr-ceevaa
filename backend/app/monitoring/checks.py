@@ -60,6 +60,15 @@ def create_purchase_watch(
         raise BusinessDataError(f"{purchase_id} is already {purchase.status}; nothing to monitor")
     now = svc.clock.now()
     due = resolve_deadline(deadline, purchase, now)
+    if deadline and due <= now:
+        promise = (
+            f" or leave it out to use {purchase.supplier_name}'s promised time ({clock_time(purchase.expected_at)})"
+            if purchase.expected_at > now else ""
+        )
+        raise BusinessDataError(
+            f"{clock_time(due)} has already passed (it is {clock_time(now)} now). "
+            f"Ask the owner for a later time{promise}."
+        )
     return svc.commitments.create_purchase_watch(
         purchase.id, purchase.supplier_name, purchase.ingredient_id, due, note, now
     )
