@@ -1,0 +1,13 @@
+product_id,ingredient_id,grams_per_unit
+cupcake,butter,20
+cupcake,flour,30
+cupcake,sugar,25
+cupcake,eggs,15
+cake_1kg,butter,250
+cake_1kg,flour,300
+cake_1kg,sugar,250
+cake_1kg,eggs,200
+cake_1kg,cocoa,60
+cookie,butter,8
+cookie,flour,15
+cookie,sugar,8

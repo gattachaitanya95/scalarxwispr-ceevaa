@@ -1,0 +1,6 @@
+id,name,stock_g,reorder_level_g,updated_at
+butter,Butter,2400,1000,2026-12-01T07:30:00+05:30
+flour,Maida (Flour),25000,5000,2026-12-01T07:30:00+05:30
+sugar,Sugar,18000,4000,2026-12-01T07:30:00+05:30
+eggs,Eggs,9000,2000,2026-12-01T07:30:00+05:30
+cocoa,Cocoa Powder,3000,500,2026-12-01T07:30:00+05:30

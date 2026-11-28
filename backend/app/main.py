@@ -1,11 +1,21 @@
 """Ceevaa backend entry point."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from .config import settings
+from .deps import get_repo
 
-app = FastAPI(title="Ceevaa", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    get_repo()  # opens SQLite and seeds the CSV snapshot on first boot
+    yield
+
+
+app = FastAPI(title="Ceevaa", version="0.1.0", lifespan=lifespan)
 
 
 def capabilities() -> dict:
