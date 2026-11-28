@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import type { Alert, ChatResponse } from "./api";
+import { conversationReducer, initialConversation, openPending } from "./conversation";
+
+const reply = (over: Partial<ChatResponse> = {}): ChatResponse => ({
+  reply: "ok",
+  intent: "briefing",
+  language: "hi-en",
+  tool_calls: [],
+  pending_action: null,
+  source_refs: [],
+  alerts: [],
+  ...over,
+});
+
+const alert: Alert = {
+  id: 7,
+  alert_key: "commitment:CMT-1:unconfirmed",
+  severity: "warning",
+  title: "Lakshmi Dairy butter delivery confirm nahi hui",
+  message: "…abhi tak confirm nahi hui…",
+  data: { source_refs: ["purchases:PO-501"] },
+  created_at: "2026-12-01T18:10:00+05:30",
+  read_at: null,
+};
+
+const AT = "2026-12-01T08:00:00+05:30";
+
+describe("conversationReducer", () => {
+  it("adds owner and assistant turns with sources", () => {
+    let s = conversationReducer(initialConversation, { type: "owner", text: "update?", at: AT });
+    s = conversationReducer(s, { type: "reply", response: reply({ source_refs: ["ingredients:butter"] }), at: AT });
+    expect(s.turns.map((t) => t.role)).toEqual(["owner", "assistant"]);
+    expect(s.turns[1].sources).toEqual(["ingredients:butter"]);
+  });
+
+  it("tracks a pending confirmation and resolves it", () => {
+    let s = conversationReducer(initialConversation, {
+      type: "reply",
+      response: reply({ pending_action: { id: "ACT-1", readback: "…", expires_at: AT } }),
+      at: AT,
+    });
+    expect(openPending(s.turns)).toBe("ACT-1");
+    s = conversationReducer(s, { type: "resolve", pendingId: "ACT-1", status: "confirmed" });
+    expect(openPending(s.turns)).toBeNull();
+    expect(s.turns[0].pending?.status).toBe("confirmed");
+  });
+
+  it("a new proposal supersedes the previous open one", () => {
+    const pending = (id: string) => reply({ pending_action: { id, readback: "…", expires_at: AT } });
+    let s = conversationReducer(initialConversation, { type: "reply", response: pending("ACT-1"), at: AT });
+    s = conversationReducer(s, { type: "reply", response: pending("ACT-2"), at: AT });
+    expect(s.turns[0].pending?.status).toBe("cancelled");
+    expect(openPending(s.turns)).toBe("ACT-2");
+  });
+
+  it("deduplicates an alert delivered by both the socket and the API response", () => {
+    let s = conversationReducer(initialConversation, { type: "alert", alert });
+    s = conversationReducer(s, { type: "reply", response: reply({ alerts: [alert] }), at: AT });
+    expect(s.turns.filter((t) => t.role === "alert")).toHaveLength(1);
+    expect(s.turns[0].severity).toBe("warning");
+  });
+
+  it("hydrates history once and never clobbers a live conversation", () => {
+    const messages = [
+      { id: 1, speaker: "owner" as const, text: "hi", created_at: AT, source_refs: [] },
+      { id: 2, speaker: "alert" as const, text: alert.message, created_at: AT, source_refs: ["alert:7"] },
+      { id: 3, speaker: "assistant" as const, text: "namaste", created_at: AT, source_refs: ["orders:ORD-1"] },
+    ];
+    let s = conversationReducer(initialConversation, { type: "hydrate", messages, alerts: [alert] });
+    // insertion order is preserved even though every timestamp is identical
+    expect(s.turns.map((t) => t.role)).toEqual(["owner", "alert", "assistant"]);
+    expect(s.turns[1].severity).toBe("warning");
+    s = conversationReducer(s, { type: "hydrate", messages: [], alerts: [] });
+    expect(s.turns).toHaveLength(3);
+  });
+
+  it("clear resets to the initial state", () => {
+    const s = conversationReducer({ turns: [], busy: true }, { type: "clear" });
+    expect(s).toEqual(initialConversation);
+  });
+});

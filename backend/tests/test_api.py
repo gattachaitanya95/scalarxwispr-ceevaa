@@ -172,3 +172,13 @@ def test_alert_severity_levels(client):
     chat(client, intent="track_supplier", args={"deadline": "18:00"})
     alert = client.post("/api/demo/clock", json={"advance_minutes": 610}).json()["check"]["alerts"][0]
     assert alert["severity"] == "warning"
+
+
+def test_state_includes_tomorrow_outlook(client):
+    outlook = client.get("/api/demo/state").json()["outlook"]
+    cupcake = next(o for o in outlook if o["product_id"] == "cupcake")
+    assert (cupcake["capacity_now"], cupcake["baseline_units"], cupcake["booked_units"], cupcake["status"]) == (120, 90, 24, "ok")
+    chat(client, intent="record_consumption")
+    chat(client, message="haan")
+    cupcake = next(o for o in client.get("/api/demo/state").json()["outlook"] if o["product_id"] == "cupcake")
+    assert (cupcake["capacity_now"], cupcake["gap_now"], cupcake["capacity_if_pending_arrives"]) == (60, 30, 110)

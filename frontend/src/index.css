@@ -2,6 +2,97 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Ceevaa brand tokens: warm cream + saffron/terracotta, deep cocoa ink. */
+:root {
+  --bg: 251 246 239;          /* cream */
+  --surface: 255 255 255;
+  --surface-2: 246 239 229;   /* warm wash */
+  --ink: 41 30 23;            /* cocoa */
+  --muted: 120 104 92;
+  --line: 233 222 208;
+  --accent: 214 92 38;        /* saffron-terracotta */
+  --accent-ink: 255 255 255;
+  --accent-soft: 252 231 216;
+  --ok: 22 128 84;
+  --ok-soft: 220 243 231;
+  --warn: 180 105 8;
+  --warn-soft: 253 238 205;
+  --crit: 196 40 40;
+  --crit-soft: 252 225 222;
+  --info: 37 99 160;
+  --info-soft: 222 235 250;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: 22 17 14;
+    --surface: 33 27 23;
+    --surface-2: 42 34 29;
+    --ink: 245 236 226;
+    --muted: 176 160 146;
+    --line: 58 48 41;
+    --accent: 240 122 64;
+    --accent-ink: 28 18 12;
+    --accent-soft: 70 38 22;
+    --ok: 88 200 148;
+    --ok-soft: 22 52 38;
+    --warn: 240 176 72;
+    --warn-soft: 60 44 16;
+    --crit: 248 113 106;
+    --crit-soft: 70 26 24;
+    --info: 120 172 232;
+    --info-soft: 24 40 62;
+    color-scheme: dark;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
-  @apply bg-[#fbf6ef] text-stone-900 antialiased dark:bg-stone-950 dark:text-stone-100;
+  @apply bg-bg font-sans text-ink antialiased;
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line bg-surface shadow-[0_1px_2px_rgba(41,30,23,0.04)];
+  }
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition
+      disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60;
+  }
+  .btn-primary {
+    @apply btn bg-accent text-accent-ink hover:brightness-105 active:brightness-95;
+  }
+  .btn-ghost {
+    @apply btn border border-line bg-surface text-ink hover:bg-surface-2;
+  }
+  .label {
+    @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-muted;
+  }
+}
+
+@keyframes ring {
+  0% { transform: scale(0.9); opacity: 0.55; }
+  100% { transform: scale(1.35); opacity: 0; }
+}
+.animate-ring {
+  animation: ring 2.4s ease-out infinite;
+}
+@keyframes rise {
+  from { transform: translateY(6px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.animate-rise {
+  animation: rise 0.25s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-ring, .animate-rise { animation: none; }
 }

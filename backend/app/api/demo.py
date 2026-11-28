@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..agent.tools import declarations
 from ..deps import Services, get_services
+from ..domain.briefing import tomorrow_outlook
 from ..monitoring.checks import check_due_commitments
 from ..storage.state import IST
 from .common import capabilities, publish_alerts
@@ -31,6 +32,7 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
         "inventory": [i.model_dump(mode="json") for i in repo.list_ingredients()],
         "orders_today": [o.model_dump(mode="json") for o in repo.list_orders(today, "confirmed")],
         "orders_tomorrow": [o.model_dump(mode="json") for o in repo.list_orders(tomorrow, "confirmed")],
+        "outlook": [p.model_dump(mode="json") for p in tomorrow_outlook(repo, today)],
         "purchases": [p.model_dump(mode="json") | {"outstanding_g": p.outstanding_g} for p in repo.list_purchases()],
         "movements": [m.model_dump(mode="json") for m in repo.list_movements()][-20:],
         "commitments": [c.model_dump(mode="json") for c in svc.commitments.list()],

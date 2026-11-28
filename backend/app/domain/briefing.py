@@ -8,7 +8,8 @@ from pydantic import BaseModel
 
 from ..business_data.base import BusinessRepository
 from ..business_data.models import Ingredient, Order, Purchase
-from .impact import ProductImpact, assess_inventory_impact
+from .capacity import production_capacity
+from .impact import ProductImpact, assess_inventory_impact, assess_product
 
 
 class Briefing(BaseModel):
@@ -19,6 +20,21 @@ class Briefing(BaseModel):
     low_stock: list[str]
     incoming: list[Purchase]
     risks: list[ProductImpact]
+
+
+def tomorrow_outlook(repo: BusinessRepository, today: date) -> list[ProductImpact]:
+    """Per product with a demand signal tomorrow: demand vs capacity on its binding ingredient."""
+    tomorrow = today + timedelta(days=1)
+    outlook: list[ProductImpact] = []
+    for product in repo.list_products():
+        if not repo.get_recipe(product.id):
+            continue
+        binding = production_capacity(repo, product.id).binding_ingredient
+        pending_g = sum(p.outstanding_g for p in repo.list_purchases(ingredient_id=binding, open_only=True))
+        impact = assess_product(repo, product.id, binding, tomorrow, pending_g)
+        if impact.baseline.weeks_found or impact.booked_units:
+            outlook.append(impact)
+    return outlook
 
 
 def build_briefing(repo: BusinessRepository, today: date) -> Briefing:

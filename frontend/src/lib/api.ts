@@ -1,0 +1,175 @@
+// Typed client for the Ceevaa backend (served on the same origin through Nginx).
+
+export type Severity = "critical" | "warning" | "info";
+
+export interface Ingredient {
+  id: string;
+  name: string;
+  stock_g: number;
+  reorder_level_g: number;
+  updated_at: string;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  unit: string;
+}
+
+export interface Order {
+  id: string;
+  customer: string;
+  product_id: string;
+  quantity: number;
+  fulfilment_date: string;
+  channel: string;
+  status: string;
+}
+
+export interface Purchase {
+  id: string;
+  supplier_name: string;
+  ingredient_id: string;
+  ordered_g: number;
+  received_g: number;
+  outstanding_g: number;
+  expected_at: string;
+  status: "pending" | "partial" | "received" | "cancelled";
+}
+
+export interface Commitment {
+  id: string;
+  purchase_id: string;
+  supplier_name: string;
+  deadline: string;
+  status: "active" | "satisfied" | "alerted" | "cancelled";
+}
+
+export interface Alert {
+  id: number;
+  alert_key: string;
+  severity: Severity;
+  title: string;
+  message: string;
+  data: Record<string, unknown>;
+  created_at: string;
+  read_at: string | null;
+}
+
+export interface Movement {
+  id: number;
+  ingredient_id: string;
+  delta_g: number;
+  reason: string;
+  created_at: string;
+  stock_after_g: number;
+}
+
+export interface Outlook {
+  product_id: string;
+  target_date: string;
+  booked_units: number;
+  baseline_units: number;
+  baseline: { weekday: string; samples: { date: string; quantity: number }[] };
+  capacity_now: number;
+  capacity_if_pending_arrives: number;
+  binding_ingredient: string;
+  booked_covered: boolean;
+  booked_shortfall: number;
+  booked_covered_if_pending_arrives: boolean;
+  gap_now: number;
+  gap_if_pending_arrives: number;
+  status: "ok" | "baseline_at_risk" | "bookings_at_risk";
+}
+
+export interface StoredMessage {
+  id: number;
+  speaker: "owner" | "assistant" | "alert";
+  text: string;
+  created_at: string;
+  source_refs: string[];
+}
+
+export interface Capabilities {
+  business_data_provider: string;
+  voice: { stack: string; configured: boolean; reason: string | null };
+  google_sheets: { configured: boolean };
+}
+
+export interface DemoState {
+  business: { name: string; city: string };
+  clock: { now: string; today: string; simulated: boolean };
+  capabilities: Capabilities;
+  products: Product[];
+  inventory: Ingredient[];
+  orders_today: Order[];
+  orders_tomorrow: Order[];
+  outlook: Outlook[];
+  purchases: Purchase[];
+  movements: Movement[];
+  commitments: Commitment[];
+  alerts: Alert[];
+  unread_alerts: number;
+  messages: StoredMessage[];
+}
+
+export interface ToolCall {
+  name: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  summary: string;
+  source_refs: string[];
+}
+
+export interface ChatResponse {
+  reply: string;
+  intent: string | null;
+  language: string;
+  tool_calls: ToolCall[];
+  pending_action: { id: string; readback: string; expires_at: string } | null;
+  source_refs: string[];
+  alerts: Alert[];
+}
+
+export type Intent =
+  | "briefing"
+  | "record_consumption"
+  | "confirm"
+  | "cancel"
+  | "explain_risk"
+  | "track_supplier"
+  | "record_receipt"
+  | "run_check";
+
+export class ApiError extends Error {}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const body = await response.json();
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(detail);
+  }
+  return response.json() as Promise<T>;
+}
+
+const post = <T>(path: string, body?: unknown) =>
+  request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
+export const api = {
+  state: () => request<DemoState>("/api/demo/state"),
+  chat: (body: { message?: string; intent?: Intent; args?: Record<string, unknown> }) =>
+    post<ChatResponse>("/api/chat", body),
+  advanceClock: (minutes: number) => post<{ now: string }>("/api/demo/clock", { advance_minutes: minutes }),
+  setClock: (iso: string) => post<{ now: string }>("/api/demo/clock", { set_to: iso }),
+  reset: () => post<{ ok: boolean }>("/api/demo/reset"),
+  readAlert: (id: number) => post<{ ok: boolean }>(`/api/alerts/${id}/read`),
+};

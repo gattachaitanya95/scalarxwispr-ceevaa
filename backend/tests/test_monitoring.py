@@ -85,3 +85,11 @@ def test_watch_is_idempotent_per_purchase(svc):
 
 def test_cannot_watch_received_purchase(svc):
     assert not execute(svc, "create_monitoring_commitment", {"purchase_id": "PO-498"}).ok
+
+
+def test_alert_is_logged_in_conversation_history(svc):
+    consume_and_watch(svc)
+    svc.clock.set(datetime(2026, 12, 1, 18, 10, tzinfo=IST))
+    alert = check_due_commitments(svc).alerts[0]
+    logged = [m for m in svc.messages.recent() if m["speaker"] == "alert"]
+    assert len(logged) == 1 and logged[0]["source_refs"] == [f"alert:{alert.id}"]

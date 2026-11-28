@@ -161,4 +161,7 @@ def check_due_commitments(svc: "Services", as_of: datetime | None = None) -> Che
         svc.commitments.resolve(commitment.id, "alerted", as_of)
         if alert is not None:
             report.alerts.append(alert)
+            # Also log it in the conversation so history replays in true order on the next visit.
+            svc.messages.add("keyless", "alert", alert.message, "alert", as_of, hinglish.LANGUAGE,
+                             [f"alert:{alert.id}"])
     return report
