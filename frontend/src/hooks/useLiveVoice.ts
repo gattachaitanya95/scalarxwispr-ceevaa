@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PcmPlayer } from "../lib/audio";
+import { EchoGate, PcmPlayer, rms } from "../lib/audio";
 
 export type LiveEvent =
   | { type: "session.ready"; conversation_id: string; conversation_created: boolean; model: string }
   | { type: "transcript"; role: "owner" | "assistant"; text: string; final: boolean; turn: number }
   | { type: "tool"; name: string; status: "started" | "completed"; ok?: boolean; summary?: string;
-      pending_action_id?: string | null; source_refs?: string[]; turn: number }
+      pending_action_id?: string | null; resolved?: { id: string; status: "confirmed" | "cancelled" } | null;
+      source_refs?: string[]; turn: number }
   | { type: "interrupted"; turn: number }
   | { type: "turn.complete"; turn: number }
   | { type: "error"; message: string }
@@ -85,8 +86,13 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
         socket.binaryType = "arraybuffer";
         ws.current = socket;
 
+        const gate = new EchoGate();
+        const silence = new Int16Array(640).buffer;
         capture.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-          if (socket.readyState === WebSocket.OPEN) socket.send(e.data);
+          if (socket.readyState !== WebSocket.OPEN) return;
+          const playing = player.current?.isActive() ?? false;
+          const pass = gate.pass(rms(new Int16Array(e.data)), playing, performance.now());
+          socket.send(pass ? e.data : silence);
         };
         socket.onmessage = (e) => {
           if (e.data instanceof ArrayBuffer) {

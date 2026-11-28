@@ -226,3 +226,23 @@ def test_owner_devanagari_caption_is_romanized_off_the_voice_path(svc):
 def test_romanizer_skips_roman_text():
     from app.voice.romanize import needs_romanizing
     assert needs_romanizing("आज का अपडेट") and not needs_romanizing("Aaj ka update batao 1.2 kg")
+
+
+def test_confirm_resolves_the_proposal_instead_of_creating_a_new_one(relay, svc):
+    """Field bug: after 'Ha, confirm' the UI showed fresh Haan/Nahi chips and 'Not recorded'."""
+    run(relay.handle(tool_msg("propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 1, "unit": "kg"})))
+    action_id = relay.session.tool_responses[-1].response["result"]["pending_action_id"]
+    run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c2")))
+    completed = [e for e in relay.events if e["type"] == "tool" and e["status"] == "completed"]
+    assert completed[0]["pending_action_id"] == action_id and completed[0]["resolved"] is None
+    assert completed[1]["pending_action_id"] is None
+    assert completed[1]["resolved"] == {"id": action_id, "status": "confirmed"}
+    assert "pending_action_id" not in relay.session.tool_responses[-1].response["result"]
+
+
+def test_cancel_resolves_as_cancelled(relay):
+    run(relay.handle(tool_msg("propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 1, "unit": "kg"})))
+    action_id = relay.session.tool_responses[-1].response["result"]["pending_action_id"]
+    run(relay.handle(tool_msg("cancel_pending_action", {"pending_action_id": action_id}, "c2")))
+    last = [e for e in relay.events if e["type"] == "tool" and e["status"] == "completed"][-1]
+    assert last["resolved"] == {"id": action_id, "status": "cancelled"}

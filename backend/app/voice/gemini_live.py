@@ -126,14 +126,20 @@ class LiveRelay:
             finally:
                 current_conversation.reset(token)
             payload: dict[str, Any] = {"ok": result.ok, "summary": result.summary}
-            if "pending_action_id" in result.data:
+            # Only propose_* creates a proposal; confirm/cancel results also carry the id but RESOLVE it.
+            if fc.name.startswith("propose_") and "pending_action_id" in result.data:
                 payload["pending_action_id"] = result.data["pending_action_id"]
+            resolved = None
+            if result.ok and fc.name in ("confirm_pending_action", "cancel_pending_action"):
+                cancelled = fc.name == "cancel_pending_action"
+                if not cancelled or result.data.get("cancelled"):
+                    resolved = {"id": args.get("pending_action_id"), "status": "cancelled" if cancelled else "confirmed"}
             if result.error:
                 payload["error"] = result.error
             changed = changed or (result.ok and fc.name in WRITE_TOOLS)
             await self.send_json({"type": "tool", "name": fc.name, "status": "completed", "ok": result.ok,
                                   "summary": result.summary, "pending_action_id": payload.get("pending_action_id"),
-                                  "source_refs": result.source_refs, "turn": self.turn})
+                                  "resolved": resolved, "source_refs": result.source_refs, "turn": self.turn})
             responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response={"result": payload}))
         if responses:
             self.awaiting_reply = True
@@ -195,6 +201,14 @@ def live_config(svc: "Services", system_prompt: str) -> Any:
         input_audio_transcription={},
         output_audio_transcription={},
         tools=[{"function_declarations": function_declarations()}],
+        # Need a clear voice to start a turn: fewer phantom turns from speaker echo and room noise.
+        realtime_input_config=types.RealtimeInputConfig(
+            automatic_activity_detection=types.AutomaticActivityDetection(
+                start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
+                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
+                silence_duration_ms=700,
+            )
+        ),
         # Sliding-window compression lifts the 15-minute audio session limit.
         context_window_compression=types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow()),
     )

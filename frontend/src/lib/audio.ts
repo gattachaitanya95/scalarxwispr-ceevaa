@@ -73,6 +73,10 @@ export class PcmPlayer {
     this.idleTimer = window.setTimeout(() => this.setActive(false), msLeft);
   }
 
+  isActive(): boolean {
+    return this.active;
+  }
+
   /** Barge-in: stop now, drop everything queued. */
   flush(): void {
     for (const s of this.sources) {
@@ -98,5 +102,53 @@ export class PcmPlayer {
       this.active = value;
       this.onActiveChange?.(value);
     }
+  }
+}
+
+/** Loudness of a PCM16 frame, 0..1 (root mean square). */
+export function rms(frame: Int16Array): number {
+  if (frame.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < frame.length; i++) {
+    const v = frame[i] / 32768;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / frame.length);
+}
+
+/**
+ * Echo gate for speakers without perfect echo cancellation.
+ *
+ * While Ceevaa is speaking, her own voice can leak back into the mic and Gemini may hear it as the
+ * owner (once transcribed as Spanish). During playback we learn the leak level and only pass mic
+ * frames that are clearly louder (the owner talking over her = barge-in); quieter frames are sent
+ * as silence so the stream timing stays intact. Outside playback everything passes.
+ */
+export class EchoGate {
+  private echoLevel = 0;
+  private holdUntil = 0;
+
+  constructor(
+    // Floor used before the leak level is learned (start of every reply). Speaker leak into a laptop
+    // mic is typically ~0.01-0.05 RMS; someone talking into the mic is ~0.1-0.3.
+    private readonly minLevel = 0.06,
+    private readonly ratio = 2.5, // owner must be this much louder than the leak
+    private readonly holdMs = 400, // once the owner barges in, keep the mic open briefly
+  ) {}
+
+  /** Returns true if this frame should be sent as-is, false to send silence instead. */
+  pass(level: number, playing: boolean, now: number): boolean {
+    if (!playing) {
+      this.echoLevel *= 0.9; // decay once playback stops
+      return true;
+    }
+    if (now < this.holdUntil) return true;
+    const threshold = Math.max(this.minLevel, this.echoLevel * this.ratio);
+    if (level > threshold) {
+      this.holdUntil = now + this.holdMs;
+      return true;
+    }
+    this.echoLevel = this.echoLevel * 0.95 + level * 0.05; // learn the leak level
+    return false;
   }
 }

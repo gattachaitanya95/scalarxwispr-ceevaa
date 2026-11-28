@@ -193,6 +193,7 @@ export default function App() {
       } else {
         setToolRunning(false);
         dispatch({ type: "live_tool", turnKey: turnKey(e.turn), pendingId: e.pending_action_id, sources: e.source_refs, at: now() });
+        if (e.resolved?.id) dispatch({ type: "resolve", pendingId: e.resolved.id, status: e.resolved.status });
       }
     } else if (e.type === "turn.complete") {
       setToolRunning(false);
