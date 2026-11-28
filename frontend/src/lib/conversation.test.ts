@@ -97,3 +97,23 @@ describe("needsNewConversation", async () => {
     expect(needsNewConversation("2026-11-28T23:55:00+05:30", justAfterMidnight)).toBe(true);
   });
 });
+
+describe("live captions", () => {
+  const at = "2026-11-28T20:00:00+05:30";
+  it("updates a streaming caption in place and keeps the owner above the reply", () => {
+    let s = conversationReducer(initialConversation, { type: "live_transcript", role: "assistant", text: "Abhi", turnKey: "s1-0", at });
+    s = conversationReducer(s, { type: "live_transcript", role: "owner", text: "Butter kitna hai?", turnKey: "s1-0", at });
+    s = conversationReducer(s, { type: "live_transcript", role: "assistant", text: "Abhi 2.4 kg hai.", turnKey: "s1-0", at });
+    expect(s.turns.map((t) => [t.role, t.text])).toEqual([["owner", "Butter kitna hai?"], ["assistant", "Abhi 2.4 kg hai."]]);
+  });
+  it("attaches a proposal chip to the reply and supersedes older open ones", () => {
+    let s = conversationReducer(initialConversation, { type: "live_tool", turnKey: "s1-0", pendingId: "ACT-1", at });
+    expect(s.turns[0].pending).toEqual({ id: "ACT-1", status: "open" });
+    s = conversationReducer(s, { type: "live_transcript", role: "assistant", text: "1.2 kg record kar doon?", turnKey: "s1-0", at });
+    expect(s.turns[0].text).toBe("1.2 kg record kar doon?");
+    s = conversationReducer(s, { type: "live_tool", turnKey: "s1-1", pendingId: "ACT-2", sources: ["ingredients:butter"], at });
+    expect(s.turns[0].pending?.status).toBe("cancelled");
+    expect(openPending(s.turns)).toBe("ACT-2");
+    expect(s.turns[1].sources).toEqual(["ingredients:butter"]);
+  });
+});

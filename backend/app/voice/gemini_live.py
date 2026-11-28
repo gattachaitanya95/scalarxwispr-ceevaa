@@ -1,0 +1,210 @@
+"""Gemini Live relay: browser audio <-> Gemini Live, with business tools executed server-side.
+
+Browser -> server:  binary frames = 16 kHz mono PCM16 mic audio
+                    {"type": "text", "text": ...}   typed message / tapped chip ("Haan")
+                    {"type": "audio_end"}           mic paused
+                    {"type": "end"}                 owner ended the conversation
+Server -> browser:  binary frames = 24 kHz mono PCM16 speech
+                    {"type": "session.ready" | "transcript" | "tool" | "interrupted" | "turn.complete"
+                     | "error" | "session.ended", ...}
+
+All tool calls run through the same validated registry as the keyless mode, so the model never
+does arithmetic and every state change still needs propose -> explicit yes -> confirm.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+from ..agent.tools import REGISTRY, execute
+from ..storage.actions import current_conversation
+from ..storage.state import Conversation
+
+if TYPE_CHECKING:
+    from ..deps import Services
+
+log = logging.getLogger("ceevaa.voice")
+
+INPUT_MIME = "audio/pcm;rate=16000"
+SendJson = Callable[[dict[str, Any]], Awaitable[None]]
+SendBytes = Callable[[bytes], Awaitable[None]]
+WRITE_TOOLS = {name for name, tool in REGISTRY.items() if tool.writes}
+
+
+class LiveRelay:
+    """Turns Gemini Live server messages into browser events, tool executions and conversation logs."""
+
+    def __init__(self, svc: "Services", session: Any, conversation: Conversation,
+                 send_json: SendJson, send_bytes: SendBytes,
+                 on_change: Callable[[str], Awaitable[None]] | None = None):
+        self.svc = svc
+        self.session = session
+        self.conversation = conversation
+        self.send_json = send_json
+        self.send_bytes = send_bytes
+        self.on_change = on_change
+        self.turn = 0
+        self.owner_text = ""
+        self.assistant_text = ""
+        self.typed_text: str | None = None
+        self.system_turn = False  # current turn was triggered by an injected alert, not the owner
+
+    # ---- browser -> Gemini ------------------------------------------------------------------
+    async def send_audio(self, chunk: bytes) -> None:
+        from google.genai import types  # imported lazily: keyless mode never loads the SDK
+
+        await self.session.send_realtime_input(audio=types.Blob(data=chunk, mime_type=INPUT_MIME))
+
+    async def send_audio_end(self) -> None:
+        await self.session.send_realtime_input(audio_stream_end=True)
+
+    async def send_text(self, text: str, system: bool = False) -> None:
+        from google.genai import types
+
+        if system:
+            self.system_turn = True
+        else:
+            self.typed_text = text
+        await self.session.send_client_content(
+            turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True
+        )
+
+    async def inject_alert(self, alert: dict[str, Any]) -> None:
+        facts = alert.get("data", {}).get("message_en") or alert.get("message", "")
+        await self.send_text(f"[SYSTEM ALERT] {facts} Tell the owner now, briefly, in Hinglish.", system=True)
+
+    # ---- Gemini -> browser ------------------------------------------------------------------
+    async def handle(self, msg: Any) -> None:
+        if getattr(msg, "tool_call", None):
+            await self._handle_tool_call(msg.tool_call)
+        sc = getattr(msg, "server_content", None)
+        if sc is None:
+            return
+        if getattr(sc, "interrupted", False):
+            await self.send_json({"type": "interrupted", "turn": self.turn})
+        it = getattr(sc, "input_transcription", None)
+        if it is not None and getattr(it, "text", None):
+            self.owner_text += it.text
+            await self.send_json({"type": "transcript", "role": "owner", "text": self.owner_text.strip(),
+                                  "final": False, "turn": self.turn})
+        model_turn = getattr(sc, "model_turn", None)
+        if model_turn is not None:
+            for part in getattr(model_turn, "parts", None) or []:
+                inline = getattr(part, "inline_data", None)
+                if inline is not None and getattr(inline, "data", None):
+                    await self.send_bytes(inline.data)
+        ot = getattr(sc, "output_transcription", None)
+        if ot is not None and getattr(ot, "text", None):
+            self.assistant_text += ot.text
+            await self.send_json({"type": "transcript", "role": "assistant", "text": self.assistant_text.strip(),
+                                  "final": False, "turn": self.turn})
+        if getattr(sc, "turn_complete", False):
+            await self._finish_turn()
+
+    async def _handle_tool_call(self, tool_call: Any) -> None:
+        from google.genai import types
+
+        responses = []
+        changed = False
+        for fc in getattr(tool_call, "function_calls", None) or []:
+            args = dict(fc.args or {})
+            await self.send_json({"type": "tool", "name": fc.name, "status": "started", "args": args, "turn": self.turn})
+            token = current_conversation.set(self.conversation.id)
+            try:
+                result = execute(self.svc, fc.name, args)
+            finally:
+                current_conversation.reset(token)
+            payload: dict[str, Any] = {"ok": result.ok, "summary": result.summary}
+            if "pending_action_id" in result.data:
+                payload["pending_action_id"] = result.data["pending_action_id"]
+            if result.error:
+                payload["error"] = result.error
+            changed = changed or (result.ok and fc.name in WRITE_TOOLS)
+            await self.send_json({"type": "tool", "name": fc.name, "status": "completed", "ok": result.ok,
+                                  "summary": result.summary, "pending_action_id": payload.get("pending_action_id"),
+                                  "source_refs": result.source_refs, "turn": self.turn})
+            responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response={"result": payload}))
+        if responses:
+            await self.session.send_tool_response(function_responses=responses)
+        if changed and self.on_change:
+            await self.on_change("voice_tool")
+
+    async def _finish_turn(self) -> None:
+        now = self.svc.clock.now()
+        owner = (self.owner_text.strip() or (self.typed_text or "").strip())
+        assistant = self.assistant_text.strip()
+        if owner and not self.system_turn:
+            self.svc.messages.add(self.conversation.id, "owner", owner, "voice", now)
+            self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn(), first_text=owner)
+        if assistant:
+            self.svc.messages.add(self.conversation.id, "assistant", assistant, "voice", now, "hi-en")
+            self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn())
+        if owner and not self.system_turn:
+            await self.send_json({"type": "transcript", "role": "owner", "text": owner, "final": True, "turn": self.turn})
+        if assistant:
+            await self.send_json({"type": "transcript", "role": "assistant", "text": assistant, "final": True,
+                                  "turn": self.turn})
+        await self.send_json({"type": "turn.complete", "turn": self.turn})
+        if owner or assistant:
+            await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
+        self.turn += 1
+        self.owner_text = self.assistant_text = ""
+        self.typed_text = None
+        self.system_turn = False
+
+
+def live_config(svc: "Services", system_prompt: str) -> Any:
+    from google.genai import types
+
+    from ..config import settings
+    from .schema import function_declarations
+
+    return types.LiveConnectConfig(
+        response_modalities=["AUDIO"],
+        system_instruction=system_prompt,
+        speech_config={"voice_config": {"prebuilt_voice_config": {"voice_name": settings.gemini_voice}}},
+        input_audio_transcription={},
+        output_audio_transcription={},
+        tools=[{"function_declarations": function_declarations()}],
+        # Sliding-window compression lifts the 15-minute audio session limit.
+        context_window_compression=types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow()),
+    )
+
+
+async def pump_gemini(relay: LiveRelay) -> None:
+    """receive() ends at every turn boundary, so keep re-entering it for the whole session."""
+    while True:
+        async for msg in relay.session.receive():
+            await relay.handle(msg)
+
+
+async def pump_browser(relay: LiveRelay, receive: Callable[[], Awaitable[dict[str, Any]]]) -> str:
+    while True:
+        message = await receive()
+        if message.get("type") == "websocket.disconnect":
+            return "browser_closed"
+        if message.get("bytes"):
+            await relay.send_audio(message["bytes"])
+            continue
+        if message.get("text"):
+            try:
+                data = json.loads(message["text"])
+            except json.JSONDecodeError:
+                continue
+            kind = data.get("type")
+            if kind == "text" and str(data.get("text", "")).strip():
+                await relay.send_text(str(data["text"])[:1000])
+            elif kind == "audio_end":
+                await relay.send_audio_end()
+            elif kind == "end":
+                return "owner_ended"
+
+
+async def pump_alerts(relay: LiveRelay, queue: asyncio.Queue) -> None:
+    while True:
+        event = await queue.get()
+        if event.get("type") == "alert.created":
+            await relay.inject_alert(event["alert"])

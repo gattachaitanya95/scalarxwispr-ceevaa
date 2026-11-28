@@ -29,6 +29,8 @@ export type ConversationAction =
   | { type: "error"; text: string; at: string }
   | { type: "busy"; busy: boolean }
   | { type: "resolve"; pendingId: string; status: PendingStatus }
+  | { type: "live_transcript"; role: "owner" | "assistant"; text: string; turnKey: string; at: string }
+  | { type: "live_tool"; turnKey: string; pendingId?: string | null; sources?: string[]; at: string }
   | { type: "clear" };
 
 export const initialConversation: ConversationState = { turns: [], busy: false };
@@ -107,6 +109,42 @@ export function conversationReducer(state: ConversationState, action: Conversati
           t.pending?.id === action.pendingId ? { ...t, pending: { ...t.pending, status: action.status } } : t,
         ),
       };
+    case "live_transcript": {
+      // Streaming captions: one turn per (live turn, role), updated in place as words arrive.
+      const id = `live-${action.turnKey}-${action.role}`;
+      if (state.turns.some((t) => t.id === id)) {
+        return { ...state, turns: state.turns.map((t) => (t.id === id ? { ...t, text: action.text } : t)) };
+      }
+      const turn: Turn = { id, role: action.role, text: action.text, at: action.at };
+      if (action.role === "owner") {
+        // Keep the owner's words above Ceevaa's reply for the same live turn.
+        const replyIdx = state.turns.findIndex((t) => t.id === `live-${action.turnKey}-assistant`);
+        if (replyIdx >= 0) {
+          const turns = [...state.turns];
+          turns.splice(replyIdx, 0, turn);
+          return { ...state, turns };
+        }
+      }
+      return { ...state, turns: [...state.turns, turn] };
+    }
+    case "live_tool": {
+      // A proposal (pending action) or data sources from a tool call, attached to Ceevaa's reply.
+      const id = `live-${action.turnKey}-assistant`;
+      const existing = state.turns.find((t) => t.id === id);
+      const base: Turn = existing ?? { id, role: "assistant", text: "…", at: action.at };
+      const updated: Turn = {
+        ...base,
+        sources: [...new Set([...(base.sources ?? []), ...(action.sources ?? [])])],
+        pending: action.pendingId ? { id: action.pendingId, status: "open" } : base.pending,
+      };
+      // A new proposal supersedes older open ones (the server does the same).
+      const supersede = (t: Turn): Turn =>
+        action.pendingId && t.pending?.status === "open" ? { ...t, pending: { ...t.pending, status: "cancelled" } } : t;
+      const turns = existing
+        ? state.turns.map((t) => (t.id === id ? updated : supersede(t)))
+        : [...state.turns.map(supersede), updated];
+      return { ...state, turns };
+    }
     case "clear":
       return initialConversation;
   }

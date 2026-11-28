@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
-from .api import business, demo
+from .api import business, demo, voice
 from .api.common import capabilities, publish_alerts
 from .business_data.base import BusinessDataError
 from .config import settings
@@ -55,6 +55,7 @@ app = FastAPI(
 )
 app.include_router(demo.router)
 app.include_router(business.router)
+app.include_router(voice.router)
 
 
 @app.exception_handler(BusinessDataError)

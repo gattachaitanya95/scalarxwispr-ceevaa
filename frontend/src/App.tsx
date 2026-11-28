@@ -11,6 +11,7 @@ import { Session } from "./components/Session";
 import { Sidebar, type SidebarTab } from "./components/Sidebar";
 import { type AppEvent, useEvents } from "./hooks/useEvents";
 import { useSpeech } from "./hooks/useSpeech";
+import { type LiveEvent, useLiveVoice } from "./hooks/useLiveVoice";
 import { useSpeechInput } from "./hooks/useSpeechInput";
 import {
   type Alert,
@@ -88,10 +89,12 @@ export default function App() {
 
   const now = () => state?.clock.now ?? new Date().toISOString();
 
+  const liveActiveRef = useRef(false);
   const announce = useCallback(
     (alert: Alert) => {
       dispatch({ type: "alert", alert });
-      speech.speak(alert.message, alert.data?.speech as string | undefined);
+      // In a live Gemini session the server injects the alert and Gemini speaks it.
+      if (!liveActiveRef.current) speech.speak(alert.message, alert.data?.speech as string | undefined);
     },
     [speech],
   );
@@ -171,22 +174,72 @@ export default function App() {
     },
   });
 
+  // Live AI voice (Gemini Live via the backend relay), used when a key is configured.
+  const liveSession = useRef(0);
+  const [toolRunning, setToolRunning] = useState(false);
+  const onLiveEvent = (e: LiveEvent) => {
+    const turnKey = (turn: number) => `${liveSession.current}-${turn}`;
+    if (e.type === "session.ready") {
+      liveSession.current += 1;
+      const c = currentRef.current;
+      setCurrent({ id: e.conversation_id, lastActivity: new Date().toISOString(),
+                   explicit: !!(c && c.id === e.conversation_id && c.explicit), past: false });
+      void refreshHistory();
+    } else if (e.type === "transcript") {
+      dispatch({ type: "live_transcript", role: e.role, text: e.text, turnKey: turnKey(e.turn), at: now() });
+    } else if (e.type === "tool") {
+      if (e.status === "started") {
+        setToolRunning(true);
+      } else {
+        setToolRunning(false);
+        dispatch({ type: "live_tool", turnKey: turnKey(e.turn), pendingId: e.pending_action_id, sources: e.source_refs, at: now() });
+      }
+    } else if (e.type === "turn.complete") {
+      setToolRunning(false);
+      const c = currentRef.current;
+      if (c) setCurrent({ ...c, lastActivity: new Date().toISOString() });
+      void refresh();
+    } else if (e.type === "error") {
+      dispatch({ type: "error", text: e.message, at: now() });
+    }
+  };
+  const live = useLiveVoice(onLiveEvent);
+  liveActiveRef.current = live.active;
+
   const voice = state?.capabilities.voice;
-  const mState = micState({
-    supported: mic.supported,
-    active: mic.active,
-    listening: mic.listening,
-    busy: conv.busy,
-    speaking: speech.speaking,
-  });
+  const liveMode = !!voice?.configured;
+  const mState = liveMode
+    ? micState({ supported: true, active: live.active, listening: live.status === "live",
+                 busy: toolRunning, speaking: live.speaking })
+    : micState({ supported: mic.supported, active: mic.active, listening: mic.listening,
+                 busy: conv.busy, speaking: speech.speaking });
+
+  const startLive = () => {
+    // Same conversation rules as typing: continue unless stale; history-opened ones are resumed.
+    const c = currentRef.current;
+    const keep = c && (c.explicit || !needsNewConversation(c.lastActivity, Date.now()));
+    if (c && !keep) dispatch({ type: "clear" });
+    void live.start(keep ? c!.id : null, !!(keep && c!.past));
+  };
 
   const onMic = () => {
-    const action = micTapAction({ supported: mic.supported, active: mic.active });
     speech.stop(); // a tap always silences Ceevaa
     setInterim("");
+    if (liveMode) {
+      if (live.active) void live.stop();
+      else startLive();
+      return;
+    }
+    const action = micTapAction({ supported: mic.supported, active: mic.active });
     if (action === "type") setTyping(true);
     else if (action === "end") mic.stop();
     else mic.start();
+  };
+
+  /** Chips and typed text go into the live conversation when one is open, else through /api/chat. */
+  const say = (text: string, fallback: () => void) => {
+    if (live.active && live.sendText(text)) return;
+    fallback();
   };
 
   const openSidebar = (next: SidebarTab) => {
@@ -195,6 +248,7 @@ export default function App() {
   };
 
   const onNewConversation = () => {
+    if (live.active) void live.stop();
     startFresh();
     setCompleted(new Set());
     if (!isWide()) setHistoryOpen(false);
@@ -205,6 +259,7 @@ export default function App() {
     try {
       const messages = await api.conversationMessages(id);
       speech.stop();
+      if (live.active) await live.stop();
       dispatch({ type: "load", messages, alerts: state.alerts });
       const summary = history.find((h) => h.id === id);
       setCurrent({ id, lastActivity: summary?.last_activity_at ?? new Date().toISOString(), explicit: true, past: true });
@@ -233,6 +288,7 @@ export default function App() {
 
   const onReset = async () => {
     mic.stop();
+    await live.stop();
     await api.reset();
     startFresh();
     setCompleted(new Set());
@@ -255,7 +311,7 @@ export default function App() {
 
   const hasSession = conv.turns.length > 0;
   const modeLabel = voice.configured
-    ? "Gemini key found · live AI voice arrives next"
+    ? "Gemini Live · AI voice"
     : `Browser speech · not AI${speech.hindi ? " · Hindi voice" : ""}`;
 
   return (
@@ -290,7 +346,9 @@ export default function App() {
             <MicButton state={mState} interim={interim} modeLabel={modeLabel} compact={hasSession} onPress={onMic} />
           </div>
 
-          {mic.error && <p className="mt-2 text-center text-sm font-medium text-crit" role="alert">{mic.error}</p>}
+          {(live.error || mic.error) && (
+            <p className="mt-2 text-center text-sm font-medium text-crit" role="alert">{live.error || mic.error}</p>
+          )}
           {!voice.configured && !hasSession && (
             <button onClick={() => openSidebar("demo")} className="mx-auto mb-4 inline-flex items-center gap-1.5 text-xs text-muted hover:text-ink">
               <KeyIcon className="h-3.5 w-3.5" /> No AI key: browser voice demo. Story prompts are in the sidebar.
@@ -311,11 +369,11 @@ export default function App() {
                 busy={conv.busy}
                 showSources={showSources}
                 resolvedAlerts={new Set(state.alerts.filter((a) => a.read_at).map((a) => a.id))}
-                onConfirm={(id) => run("Haan", { intent: "confirm", args: { pending_action_id: id }, message: "Haan" })}
-                onCancel={(id) => run("Nahi", { intent: "cancel", args: { pending_action_id: id }, message: "Nahi" })}
+                onConfirm={(id) => say("Haan, confirm karo", () => run("Haan", { intent: "confirm", args: { pending_action_id: id }, message: "Haan" }))}
+                onCancel={(id) => say("Nahi, cancel karo", () => run("Nahi", { intent: "cancel", args: { pending_action_id: id }, message: "Nahi" }))}
                 onDeliveryArrived={async (alertId) => {
                   await api.readAlert(alertId);
-                  await run("Haan, delivery aa gayi", { intent: "record_receipt", message: "Haan, delivery aa gayi" });
+                  say("Haan, delivery aa gayi", () => void run("Haan, delivery aa gayi", { intent: "record_receipt", message: "Haan, delivery aa gayi" }));
                 }}
                 onDismissAlert={readAlert}
               />
@@ -325,7 +383,7 @@ export default function App() {
           <div className="shrink-0 pb-3">
             {typing ? (
               <div className="-mx-4">
-                <Composer disabled={conv.busy} onSend={(text) => run(text, { message: text })} />
+                <Composer disabled={conv.busy} onSend={(text) => say(text, () => void run(text, { message: text }))} />
               </div>
             ) : (
               <button onClick={() => setTyping(true)} className="mx-auto block py-2 text-xs text-muted hover:text-ink">
@@ -351,9 +409,18 @@ export default function App() {
             />
             <div className="space-y-2 rounded-xl border border-line p-3 text-xs text-muted">
               <div className="label">Voice</div>
-              <div>Input: {mic.supported ? "browser speech recognition (en-IN), not AI" : "not supported here (use Chrome or Edge)"}</div>
-              <div>Output: {speech.voiceName ? `${speech.voiceName}${speech.hindi ? " (Hindi, reads Devanagari)" : " (no Hindi voice found)"}` : "no browser voice"}</div>
-              {!speech.hindi && speech.supported && <div className="text-warn">For a natural Hindi voice, open this page in Microsoft Edge.</div>}
+              {liveMode ? (
+                <>
+                  <div>Gemini Live: streaming speech in and out, server-side voice detection and barge-in.</div>
+                  <div>Business facts and changes still go through the same validated tools (confirm before write).</div>
+                </>
+              ) : (
+                <>
+                  <div>Input: {mic.supported ? "browser speech recognition (en-IN), not AI" : "not supported here (use Chrome or Edge)"}</div>
+                  <div>Output: {speech.voiceName ? `${speech.voiceName}${speech.hindi ? " (Hindi, reads Devanagari)" : " (no Hindi voice found)"}` : "no browser voice"}</div>
+                  {!speech.hindi && speech.supported && <div className="text-warn">For a natural Hindi voice, open this page in Microsoft Edge.</div>}
+                </>
+              )}
               <label className="flex items-center gap-2 pt-1 text-ink">
                 <input type="checkbox" checked={showSources} onChange={(e) => setShowSources(e.target.checked)} />
                 Show data sources under replies

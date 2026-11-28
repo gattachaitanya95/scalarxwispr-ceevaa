@@ -27,9 +27,22 @@ def butter(client):
     return next(i for i in inv if i["id"] == "butter")["stock_g"]
 
 
-def test_state_is_keyless(client):
+def test_keyless_capabilities_and_voice_endpoints(client, monkeypatch):
+    """With no key, live voice is reported off and its endpoints refuse cleanly; everything else works."""
+    import dataclasses
+
+    from app.api import common, voice
+    keyless = dataclasses.replace(common.settings, gemini_api_key="")
+    monkeypatch.setattr(common, "settings", keyless)
+    monkeypatch.setattr(voice, "settings", keyless)
+    assert client.get("/api/demo/state").json()["capabilities"]["voice"]["configured"] is False
+    assert client.post("/api/voice/session", json={}).status_code == 503
+    with client.websocket_connect("/api/voice/ws?token=x") as ws:
+        assert ws.receive_json()["type"] == "error"
+
+
+def test_state_shape(client):
     state = client.get("/api/demo/state").json()
-    assert state["capabilities"]["voice"]["configured"] is False
     assert state["clock"]["now"].startswith("2026-12-01T08:00")
     assert len(state["orders_today"]) == 3
     assert sum(o["quantity"] for o in state["orders_tomorrow"]) == 24

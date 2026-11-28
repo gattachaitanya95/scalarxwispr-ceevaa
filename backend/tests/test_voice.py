@@ -1,0 +1,173 @@
+"""Live voice relay, tested with a scripted fake Gemini session (no network, no key)."""
+import asyncio
+from types import SimpleNamespace as NS
+
+import pytest
+
+from app.voice.gemini_live import LiveRelay
+from app.voice.schema import function_declarations, to_gemini_schema
+from app.voice.tokens import TokenError, VoiceTokens
+
+
+# ---- tokens -----------------------------------------------------------------------------------
+def test_token_roundtrip_single_use_and_expiry():
+    now = {"t": 1000.0}
+    tokens = VoiceTokens("secret", ttl=60, clock=lambda: now["t"])
+    token = tokens.issue("CNV-1", resume=True)
+    claims = tokens.redeem(token)
+    assert claims["conversation_id"] == "CNV-1" and claims["resume"] is True
+    with pytest.raises(TokenError, match="already used"):
+        tokens.redeem(token)
+    late = tokens.issue()
+    now["t"] += 61
+    with pytest.raises(TokenError, match="expired"):
+        tokens.redeem(late)
+
+
+def test_tampered_token_rejected():
+    tokens = VoiceTokens("secret")
+    body, sig = tokens.issue().split(".")
+    with pytest.raises(TokenError):
+        tokens.redeem(body + "." + sig[:-2] + "xx")
+    with pytest.raises(TokenError):
+        VoiceTokens("other-secret").redeem(tokens.issue())
+
+
+# ---- tool schema --------------------------------------------------------------------------------
+def test_schema_conversion_is_gemini_friendly():
+    schema = {"type": "object", "title": "X", "properties": {
+        "date": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None, "title": "Date", "description": "d"},
+        "unit": {"enum": ["g", "kg"], "default": "g", "title": "Unit"},
+        "quantity": {"type": "number", "exclusiveMinimum": 0},
+    }, "required": ["quantity"]}
+    out = to_gemini_schema(schema)
+    assert "title" not in out and "default" not in out["properties"]["unit"]
+    assert out["properties"]["date"] == {"type": "string", "description": "d", "nullable": True}
+    assert out["properties"]["unit"]["type"] == "string"
+    assert out["properties"]["quantity"]["minimum"] == 0
+
+
+def test_every_business_tool_is_declared():
+    decls = {d["name"]: d for d in function_declarations()}
+    assert {"get_business_briefing", "propose_inventory_consumption", "confirm_pending_action",
+            "create_monitoring_commitment", "assess_inventory_impact"} <= set(decls)
+    text = str(decls)
+    assert "anyOf" not in text and "'title'" not in text and "$defs" not in text
+
+
+# ---- relay --------------------------------------------------------------------------------------
+class FakeSession:
+    def __init__(self):
+        self.tool_responses = []
+        self.client_content = []
+        self.realtime = []
+
+    async def send_tool_response(self, function_responses):
+        self.tool_responses.extend(function_responses)
+
+    async def send_client_content(self, turns, turn_complete):
+        self.client_content.append((turns.parts[0].text, turn_complete))
+
+    async def send_realtime_input(self, **kwargs):
+        self.realtime.append(kwargs)
+
+
+def tool_msg(name, args, call_id="c1"):
+    return NS(tool_call=NS(function_calls=[NS(id=call_id, name=name, args=args)]), server_content=None)
+
+
+def content(**kw):
+    defaults = dict(interrupted=False, input_transcription=None, output_transcription=None,
+                    model_turn=None, turn_complete=False)
+    return NS(tool_call=None, server_content=NS(**{**defaults, **kw}))
+
+
+@pytest.fixture
+def relay(svc):
+    events, audio, changes = [], [], []
+
+    async def send_json(e):
+        events.append(e)
+
+    async def send_bytes(b):
+        audio.append(b)
+
+    async def on_change(why):
+        changes.append(why)
+
+    conv = svc.conversations.create(svc.clock.now_fn())
+    r = LiveRelay(svc, FakeSession(), conv, send_json, send_bytes, on_change=on_change)
+    r.events, r.audio, r.changes = events, audio, changes
+    return r
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_tool_call_executes_server_side_and_answers_model(relay):
+    run(relay.handle(tool_msg("get_inventory", {"item_id": "butter"})))
+    resp = relay.session.tool_responses[0]
+    assert resp.id == "c1" and resp.name == "get_inventory"
+    assert resp.response["result"]["ok"] is True and "2.4 kg" in resp.response["result"]["summary"]
+    statuses = [(e["name"], e["status"]) for e in relay.events if e["type"] == "tool"]
+    assert statuses == [("get_inventory", "started"), ("get_inventory", "completed")]
+    assert relay.changes == []  # read-only tool: no state refresh
+
+
+def test_voice_stock_change_needs_confirmation_and_applies_once(relay, svc):
+    run(relay.handle(tool_msg("propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 1.2, "unit": "kg"})))
+    result = relay.session.tool_responses[-1].response["result"]
+    action_id = result["pending_action_id"]
+    assert svc.repo.get_ingredient("butter").stock_g == 2400  # nothing changes before the yes
+    pending = svc.actions.get(action_id)
+    assert pending.conversation_id == relay.conversation.id  # scoped to this voice conversation
+    run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c2")))
+    run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c3")))
+    assert svc.repo.get_ingredient("butter").stock_g == 1200
+    assert "30 cupcakes short" in relay.session.tool_responses[1].response["result"]["summary"]
+    assert relay.changes  # UI told to refresh after the write
+
+
+def test_invalid_tool_args_are_reported_not_raised(relay):
+    run(relay.handle(tool_msg("propose_inventory_consumption", {"ingredient_id": "ghee", "quantity": 1})))
+    assert relay.session.tool_responses[0].response["result"]["ok"] is False
+
+
+def test_audio_transcripts_and_turn_logging(relay, svc):
+    run(relay.handle(content(input_transcription=NS(text="Butter ka stock "))))
+    run(relay.handle(content(input_transcription=NS(text="kitna hai?"))))
+    run(relay.handle(content(model_turn=NS(parts=[NS(inline_data=NS(data=b"\x01\x02"))]),
+                             output_transcription=NS(text="Abhi 2.4 kg hai."))))
+    run(relay.handle(content(turn_complete=True)))
+    assert relay.audio == [b"\x01\x02"]
+    finals = [e for e in relay.events if e["type"] == "transcript" and e["final"]]
+    assert [(e["role"], e["text"]) for e in finals] == [("owner", "Butter ka stock kitna hai?"),
+                                                         ("assistant", "Abhi 2.4 kg hai.")]
+    logged = svc.conversations.messages(relay.conversation.id)
+    assert [(m["speaker"], m["channel"]) for m in logged] == [("owner", "voice"), ("assistant", "voice")]
+    assert svc.conversations.get(relay.conversation.id).title == "Butter ka stock kitna hai?"
+
+
+def test_interruption_is_forwarded(relay):
+    run(relay.handle(content(interrupted=True)))
+    assert relay.events[-1]["type"] == "interrupted"
+
+
+def test_alert_is_injected_as_system_turn_and_not_logged_as_owner(relay, svc):
+    alert = {"message": "hinglish", "data": {"message_en": "The 1 kg butter delivery is still unconfirmed."}}
+    run(relay.inject_alert(alert))
+    text, complete = relay.session.client_content[0]
+    assert text.startswith("[SYSTEM ALERT] The 1 kg butter delivery is still unconfirmed.") and complete
+    run(relay.handle(content(output_transcription=NS(text="Lakshmi Dairy ki delivery abhi confirm nahi hui."))))
+    run(relay.handle(content(turn_complete=True)))
+    speakers = [m["speaker"] for m in svc.conversations.messages(relay.conversation.id)]
+    assert speakers == ["assistant"]
+
+
+def test_typed_text_goes_to_model_and_is_logged(relay, svc):
+    run(relay.send_text("Haan"))
+    assert relay.session.client_content == [("Haan", True)]
+    run(relay.handle(content(output_transcription=NS(text="Ho gaya."))))
+    run(relay.handle(content(turn_complete=True)))
+    assert [m["text"] for m in svc.conversations.messages(relay.conversation.id)] == ["Haan", "Ho gaya."]

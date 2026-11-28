@@ -1,0 +1,141 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { PcmPlayer } from "../lib/audio";
+
+export type LiveEvent =
+  | { type: "session.ready"; conversation_id: string; conversation_created: boolean; model: string }
+  | { type: "transcript"; role: "owner" | "assistant"; text: string; final: boolean; turn: number }
+  | { type: "tool"; name: string; status: "started" | "completed"; ok?: boolean; summary?: string;
+      pending_action_id?: string | null; source_refs?: string[]; turn: number }
+  | { type: "interrupted"; turn: number }
+  | { type: "turn.complete"; turn: number }
+  | { type: "error"; message: string }
+  | { type: "session.ended"; reason: string };
+
+export type LiveStatus = "idle" | "connecting" | "live" | "error";
+
+const log = (...args: unknown[]) => console.debug("[ceevaa:live]", ...args);
+
+/**
+ * Live voice via the backend's Gemini Live relay. One tap: token -> WebSocket -> mic stream.
+ * Audio plays as it streams; an `interrupted` event flushes playback at once (barge-in).
+ */
+export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
+  const [status, setStatus] = useState<LiveStatus>("idle");
+  const [speaking, setSpeaking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ws = useRef<WebSocket | null>(null);
+  const player = useRef<PcmPlayer | null>(null);
+  const mic = useRef<{ stream: MediaStream; ctx: AudioContext } | null>(null);
+  const handler = useRef(onEvent);
+  handler.current = onEvent;
+
+  const cleanup = useCallback(async () => {
+    mic.current?.stream.getTracks().forEach((t) => t.stop());
+    await mic.current?.ctx.close().catch(() => undefined);
+    mic.current = null;
+    await player.current?.close();
+    player.current = null;
+    const socket = ws.current;
+    ws.current = null;
+    if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
+    setSpeaking(false);
+  }, []);
+
+  const stop = useCallback(async () => {
+    log("stop");
+    try {
+      ws.current?.readyState === WebSocket.OPEN && ws.current.send(JSON.stringify({ type: "end" }));
+    } catch {
+      /* socket already gone */
+    }
+    await cleanup();
+    setStatus("idle");
+  }, [cleanup]);
+
+  const start = useCallback(
+    async (conversationId: string | null, resume: boolean) => {
+      setError(null);
+      setStatus("connecting");
+      try {
+        // Create audio contexts inside the tap so browsers allow playback.
+        player.current = new PcmPlayer(24000);
+        player.current.onActiveChange = setSpeaking;
+        await player.current.resume();
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        const ctx = new AudioContext();
+        await ctx.audioWorklet.addModule("/worklets/pcm-capture.js");
+        const source = ctx.createMediaStreamSource(stream);
+        const capture = new AudioWorkletNode(ctx, "pcm-capture");
+        source.connect(capture);
+        mic.current = { stream, ctx };
+
+        const res = await fetch("/api/voice/session", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ conversation_id: conversationId, resume }),
+        });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail ?? `HTTP ${res.status}`);
+        const { token } = await res.json();
+
+        const proto = location.protocol === "https:" ? "wss" : "ws";
+        const socket = new WebSocket(`${proto}://${location.host}/api/voice/ws?token=${encodeURIComponent(token)}`);
+        socket.binaryType = "arraybuffer";
+        ws.current = socket;
+
+        capture.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
+          if (socket.readyState === WebSocket.OPEN) socket.send(e.data);
+        };
+        socket.onmessage = (e) => {
+          if (e.data instanceof ArrayBuffer) {
+            player.current?.play(e.data);
+            return;
+          }
+          const event = JSON.parse(e.data) as LiveEvent;
+          if (event.type !== "transcript") log(event.type, event);
+          if (event.type === "session.ready") setStatus("live");
+          if (event.type === "interrupted") player.current?.flush(); // owner barged in
+          if (event.type === "error") setError(event.message);
+          handler.current(event);
+        };
+        socket.onclose = () => {
+          log("socket closed");
+          if (ws.current === socket) {
+            void cleanup();
+            setStatus((s) => (s === "error" ? s : "idle"));
+          }
+        };
+        socket.onerror = () => setError("Live voice connection failed.");
+      } catch (e) {
+        const message =
+          e instanceof DOMException && e.name === "NotAllowedError"
+            ? "Mic ki permission nahi mili. Browser mein mic allow karein."
+            : e instanceof Error ? e.message : "Live voice could not start.";
+        log("start failed", message);
+        setError(message);
+        setStatus("error");
+        await cleanup();
+      }
+    },
+    [cleanup],
+  );
+
+  /** Typed text or a tapped chip ("Haan") goes into the same live conversation. */
+  const sendText = useCallback((text: string) => {
+    player.current?.flush();
+    if (ws.current?.readyState === WebSocket.OPEN) {
+      ws.current.send(JSON.stringify({ type: "text", text }));
+      return true;
+    }
+    return false;
+  }, []);
+
+  /** Tap while Ceevaa speaks: silence her locally (the server also sees the barge-in via audio). */
+  const silence = useCallback(() => player.current?.flush(), []);
+
+  useEffect(() => () => void cleanup(), [cleanup]);
+
+  return { status, active: status === "live" || status === "connecting", speaking, error, start, stop, sendText, silence };
+}
