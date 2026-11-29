@@ -129,9 +129,9 @@ export function useSpeechInput({ onFinal, onInterim }: Options) {
     r.onerror = (e) => {
       log("error", e.error);
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        stop("Mic ki permission nahi mili. Browser mein mic allow karein, ya type karein.");
+        stop("Mic permission was denied. Allow the mic in your browser, or type instead.");
       } else if (e.error === "audio-capture") {
-        stop("Koi mic nahi mila. Mic jod kar dobara tap karein, ya type karein.");
+        stop("No mic found. Connect one and tap again, or type instead.");
       } else if (e.error === "network") {
         fail("network");
       }

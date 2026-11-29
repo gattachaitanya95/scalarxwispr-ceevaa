@@ -11,21 +11,21 @@ export interface GuidedStep {
 
 /** The 3-minute story as tap-able prompts (for typing-free demos and judges without a mic). */
 export const STORY: GuidedStep[] = [
-  { key: "brief", label: "Morning briefing", intent: "briefing", message: "Good morning! Aaj ka business update batao." },
+  { key: "brief", label: "Morning briefing", intent: "briefing", message: "Good morning! Give me today's business update." },
   {
     key: "butter",
     label: "Record 1.2 kg butter use",
     intent: "record_consumption",
     args: { ingredient_id: "butter", quantity: 1.2, unit: "kg", reason: "bulk cake order" },
-    message: "Ek bulk cake order complete kiya, 1.2 kg butter use hua. Stock update karo.",
+    message: "We finished a bulk cake order and used 1.2 kg butter. Update the stock.",
   },
-  { key: "risk", label: "Why worry if only 24 booked?", intent: "explain_risk", message: "Kal sirf 24 cupcakes booked hain. Worry kyun karein?" },
+  { key: "risk", label: "Why worry if only 24 booked?", intent: "explain_risk", message: "Only 24 cupcakes are booked for tomorrow. Why worry?" },
   {
     key: "track",
     label: "Watch Lakshmi Dairy delivery",
     intent: "track_supplier",
     args: { purchase_id: "PO-501" },
-    message: "Lakshmi Dairy ki butter delivery monitor karo. Time par nahi aayi toh yaad dilana.",
+    message: "Monitor Lakshmi Dairy's butter delivery. Remind me if it is not on time.",
   },
 ];
 

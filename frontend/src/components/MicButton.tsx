@@ -45,7 +45,7 @@ export function MicButton({ state, interim, modeLabel, compact = false, onPress 
         </div>
       )}
       {interim && <div className="mt-3 max-w-md text-base italic text-muted">“{interim}”</div>}
-      <div className="mt-2 text-[11px] uppercase tracking-[0.08em] text-muted">{modeLabel}</div>
+      {modeLabel && <div className="mt-2 text-[11px] uppercase tracking-[0.08em] text-muted">{modeLabel}</div>}
     </div>
   );
 }

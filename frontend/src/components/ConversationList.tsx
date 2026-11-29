@@ -16,12 +16,12 @@ const istDay = (iso: string) => new Date(Date.parse(iso) + IST_MS).toISOString()
 
 function groupOf(iso: string, today: string, yesterday: string): string {
   const day = istDay(iso);
-  if (day === today) return "Aaj";
-  if (day === yesterday) return "Kal";
-  return "Purani";
+  if (day === today) return "Today";
+  if (day === yesterday) return "Yesterday";
+  return "Earlier";
 }
 
-/** Conversation history (left side): grouped Aaj / Kal / Purani, newest first, titled by the first sentence. */
+/** Conversation history (left side): grouped Today / Yesterday / Earlier, newest first, titled by the first sentence. */
 export function ConversationList({ open, conversations, currentId, onSelect, onNew, onClose }: Props) {
   const now = Date.now();
   const today = new Date(now + IST_MS).toISOString().slice(0, 10);
@@ -36,7 +36,7 @@ export function ConversationList({ open, conversations, currentId, onSelect, onN
     <Drawer
       open={open}
       side="left"
-      title="Baatcheet"
+      title="Conversations"
       label="Conversation history"
       onClose={onClose}
       header={
@@ -48,9 +48,9 @@ export function ConversationList({ open, conversations, currentId, onSelect, onN
       }
     >
       {conversations.length === 0 && (
-        <p className="py-8 text-center text-sm text-muted">Abhi tak koi baatcheet nahi. Mic dabaiye aur boliye.</p>
+        <p className="py-8 text-center text-sm text-muted">No conversations yet. Tap the mic and speak.</p>
       )}
-      {["Aaj", "Kal", "Purani"].map((group) =>
+      {["Today", "Yesterday", "Earlier"].map((group) =>
         groups.get(group)?.length ? (
           <div key={group} className="mb-4">
             <div className="label mb-1.5">{group}</div>
@@ -64,7 +64,7 @@ export function ConversationList({ open, conversations, currentId, onSelect, onN
                       c.id === currentId ? "bg-accent-soft" : "hover:bg-surface-2"
                     }`}
                   >
-                    <div className="truncate text-sm font-semibold">{c.title ?? "Baatcheet"}</div>
+                    <div className="truncate text-sm font-semibold">{c.title ?? "Conversation"}</div>
                     <div className="text-[11px] text-muted">
                       {clockTime(c.last_activity_at)}
                       {" · "}

@@ -34,7 +34,7 @@ export function Session(p: Props) {
 
   return (
     <div className="space-y-2.5" aria-live="polite">
-      <div className="label text-center">Session · aaj</div>
+      <div className="label text-center">Session · today</div>
       {p.turns.map((t) => {
         if (t.role === "owner") {
           return (
@@ -56,8 +56,8 @@ export function Session(p: Props) {
               </div>
               {!handled && (
                 <div className="mt-2 flex gap-2 pl-6">
-                  <button className={chip} disabled={p.busy} onClick={() => t.alertId !== undefined && p.onDeliveryArrived(t.alertId)}>Haan, aa gayi</button>
-                  <button className={chip} onClick={() => t.alertId !== undefined && p.onDismissAlert(t.alertId)}>Abhi nahi</button>
+                  <button className={chip} disabled={p.busy} onClick={() => t.alertId !== undefined && p.onDeliveryArrived(t.alertId)}>Yes, it arrived</button>
+                  <button className={chip} onClick={() => t.alertId !== undefined && p.onDismissAlert(t.alertId)}>Not now</button>
                 </div>
               )}
             </div>
@@ -68,8 +68,8 @@ export function Session(p: Props) {
             <p className="text-[15px] leading-relaxed">{t.text}</p>
             {t.pending?.status === "open" && (
               <div className="mt-1.5 flex items-center gap-2">
-                <button className={chip} disabled={p.busy} onClick={() => p.onConfirm(t.pending!.id)}>Haan</button>
-                <button className={chip} disabled={p.busy} onClick={() => p.onCancel(t.pending!.id)}>Nahi</button>
+                <button className={chip} disabled={p.busy} onClick={() => p.onConfirm(t.pending!.id)}>Yes, confirm</button>
+                <button className={chip} disabled={p.busy} onClick={() => p.onCancel(t.pending!.id)}>No</button>
                 <span className="text-xs text-muted">ya bol dijiye</span>
               </div>
             )}

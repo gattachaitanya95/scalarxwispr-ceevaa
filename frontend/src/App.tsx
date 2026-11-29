@@ -145,7 +145,7 @@ export default function App() {
         });
         void refreshHistory();
       } catch (e) {
-        dispatch({ type: "error", text: e instanceof ApiError ? e.message : "Ceevaa se connect nahi ho paaya. Backend chal raha hai?", at: now() });
+        dispatch({ type: "error", text: e instanceof ApiError ? e.message : "Couldn't reach Ceevaa. Is the backend running?", at: now() });
       } finally {
         dispatch({ type: "busy", busy: false });
         void refresh();
@@ -266,7 +266,7 @@ export default function App() {
       setCurrent({ id, lastActivity: summary?.last_activity_at ?? new Date().toISOString(), explicit: true, past: true });
       if (!isWide()) setHistoryOpen(false);
     } catch (e) {
-      dispatch({ type: "error", text: e instanceof Error ? e.message : "Baatcheet load nahi hui", at: now() });
+      dispatch({ type: "error", text: e instanceof Error ? e.message : "Couldn't load the conversation", at: now() });
     }
   };
 
@@ -311,9 +311,8 @@ export default function App() {
   }
 
   const hasSession = conv.turns.length > 0;
-  const modeLabel = voice.configured
-    ? "Gemini Live · AI voice"
-    : `Browser speech · not AI${speech.hindi ? " · Hindi voice" : ""}`;
+  // Keyless mode is labelled honestly; live AI voice needs no label.
+  const modeLabel = voice.configured ? "" : "Browser speech · not AI";
 
   return (
     <div className="flex min-h-full">
@@ -358,7 +357,7 @@ export default function App() {
 
           {current?.past && (
             <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">
-              <span>Purani baatcheet · bolne par yahin aage badhegi</span>
+              <span>Past conversation · speak to continue it here</span>
               <button className="font-semibold text-accent hover:underline" onClick={onNewConversation}>New conversation</button>
             </div>
           )}
@@ -370,11 +369,11 @@ export default function App() {
                 busy={conv.busy}
                 showSources={showSources}
                 resolvedAlerts={new Set(state.alerts.filter((a) => a.read_at).map((a) => a.id))}
-                onConfirm={(id) => say("Haan, confirm karo", () => run("Haan", { intent: "confirm", args: { pending_action_id: id }, message: "Haan" }))}
-                onCancel={(id) => say("Nahi, cancel karo", () => run("Nahi", { intent: "cancel", args: { pending_action_id: id }, message: "Nahi" }))}
+                onConfirm={(id) => say("Yes, confirm", () => run("Yes, confirm", { intent: "confirm", args: { pending_action_id: id }, message: "Yes, confirm" }))}
+                onCancel={(id) => say("No, cancel it", () => run("No", { intent: "cancel", args: { pending_action_id: id }, message: "No" }))}
                 onDeliveryArrived={async (alertId) => {
                   await api.readAlert(alertId);
-                  say("Haan, delivery aa gayi", () => void run("Haan, delivery aa gayi", { intent: "record_receipt", message: "Haan, delivery aa gayi" }));
+                  say("Yes, the delivery arrived", () => void run("Yes, the delivery arrived", { intent: "record_receipt", message: "Yes, the delivery arrived" }));
                 }}
                 onDismissAlert={readAlert}
               />
@@ -412,14 +411,14 @@ export default function App() {
               <div className="label">Voice</div>
               {liveMode ? (
                 <>
-                  <div>Gemini Live: streaming speech in and out, server-side voice detection and barge-in.</div>
+                  <div>Live AI voice: speak in any language, Ceevaa replies in the same one. Streaming, with barge-in.</div>
                   <div>Business facts and changes still go through the same validated tools (confirm before write).</div>
                 </>
               ) : (
                 <>
                   <div>Input: {mic.supported ? "browser speech recognition (en-IN), not AI" : "not supported here (use Chrome or Edge)"}</div>
-                  <div>Output: {speech.voiceName ? `${speech.voiceName}${speech.hindi ? " (Hindi, reads Devanagari)" : " (no Hindi voice found)"}` : "no browser voice"}</div>
-                  {!speech.hindi && speech.supported && <div className="text-warn">For a natural Hindi voice, open this page in Microsoft Edge.</div>}
+                  <div>Output: {speech.voiceName ? `browser voice (${speech.voiceName})` : "no browser voice"}</div>
+                  {!speech.hindi && speech.supported && <div className="text-warn">For a more natural voice, open this page in Microsoft Edge.</div>}
                 </>
               )}
               <label className="flex items-center gap-2 pt-1 text-ink">

@@ -117,7 +117,7 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
       } catch (e) {
         const message =
           e instanceof DOMException && e.name === "NotAllowedError"
-            ? "Mic ki permission nahi mili. Browser mein mic allow karein."
+            ? "Mic permission was denied. Allow the mic in your browser."
             : e instanceof Error ? e.message : "Live voice could not start.";
         log("start failed", message);
         setError(message);

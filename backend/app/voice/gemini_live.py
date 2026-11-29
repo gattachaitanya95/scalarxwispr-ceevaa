@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from ..agent.tools import REGISTRY, execute
 from ..storage.actions import current_conversation
 from ..storage.state import Conversation
+from .romanize import needs_romanizing
 
 if TYPE_CHECKING:
     from ..deps import Services
@@ -78,7 +79,7 @@ class LiveRelay:
 
     async def inject_alert(self, alert: dict[str, Any]) -> None:
         facts = alert.get("data", {}).get("message_en") or alert.get("message", "")
-        await self.send_text(f"[SYSTEM ALERT] {facts} Tell the owner now, briefly, in Hinglish.", system=True)
+        await self.send_text(f"[SYSTEM ALERT] {facts} Tell the owner now, briefly, in the language they were last using.", system=True)
 
     # ---- Gemini -> browser ------------------------------------------------------------------
     async def handle(self, msg: Any) -> None:
@@ -151,12 +152,13 @@ class LiveRelay:
         now = self.svc.clock.now()
         owner = (self.owner_text.strip() or (self.typed_text or "").strip())
         assistant = self.assistant_text.strip()
-        owner_message_id = None
+        owner_message_id = assistant_message_id = None
         if owner and not self.system_turn:
             owner_message_id = self.svc.messages.add(self.conversation.id, "owner", owner, "voice", now)
             self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn(), first_text=owner)
         if assistant:
-            self.svc.messages.add(self.conversation.id, "assistant", assistant, "voice", now, "hi-en")
+            # Language is whatever the owner spoke (mirrored), so it is not labelled here.
+            assistant_message_id = self.svc.messages.add(self.conversation.id, "assistant", assistant, "voice", now)
             self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn())
         if owner and not self.system_turn:
             await self.send_json({"type": "transcript", "role": "owner", "text": owner, "final": True, "turn": self.turn})
@@ -164,10 +166,13 @@ class LiveRelay:
             await self.send_json({"type": "transcript", "role": "assistant", "text": assistant, "final": True,
                                   "turn": self.turn})
         await self.send_json({"type": "turn.complete", "turn": self.turn})
-        if owner_message_id is not None and self.romanize is not None:
-            task = asyncio.create_task(self._romanize_owner(owner_message_id, owner, self.turn))
-            self.background.add(task)
-            task.add_done_callback(self.background.discard)
+        if self.romanize is not None:
+            for role, message_id, text in (("owner", owner_message_id, owner),
+                                           ("assistant", assistant_message_id, assistant)):
+                if message_id is not None and needs_romanizing(text):
+                    task = asyncio.create_task(self._romanize(role, message_id, text, self.turn))
+                    self.background.add(task)
+                    task.add_done_callback(self.background.discard)
         if owner or assistant:
             await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
         self.turn += 1
@@ -177,14 +182,18 @@ class LiveRelay:
         self.awaiting_reply = False
 
 
-    async def _romanize_owner(self, message_id: int, text: str, turn: int) -> None:
-        """Off the voice path: Devanagari caption -> Roman Hinglish, in the UI, log and title."""
+    async def _romanize(self, role: str, message_id: int, text: str, turn: int) -> None:
+        """Off the voice path: Indian-script caption -> Roman letters, in the UI, log and title."""
         roman = await self.romanize(text)  # type: ignore[misc]
         if roman == text:
             return
         self.svc.messages.update_text(message_id, roman)
-        self.svc.conversations.retitle(self.conversation.id, text, roman)
-        await self.send_json({"type": "transcript", "role": "owner", "text": roman, "final": True, "turn": turn})
+        if role == "owner":
+            self.svc.conversations.retitle(self.conversation.id, text, roman)
+        try:
+            await self.send_json({"type": "transcript", "role": role, "text": roman, "final": True, "turn": turn})
+        except Exception:  # the session closed meanwhile; the saved log already has the Roman text
+            return
         await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
 
 

@@ -223,9 +223,55 @@ def test_owner_devanagari_caption_is_romanized_off_the_voice_path(svc):
     assert svc.conversations.get(conv.id).title == "Aaj ka update batao."
 
 
-def test_romanizer_skips_roman_text():
+def test_romanizer_covers_every_indian_script_and_skips_the_rest():
     from app.voice.romanize import needs_romanizing
-    assert needs_romanizing("आज का अपडेट") and not needs_romanizing("Aaj ka update batao 1.2 kg")
+    assert needs_romanizing("आज का अपडेट")          # Hindi
+    assert needs_romanizing("బటర్ ఎంత ఉంది?")         # Telugu
+    assert needs_romanizing("வெண்ணெய் எவ்வளவு?")      # Tamil
+    assert needs_romanizing("ಬೆಣ್ಣೆ ಎಷ್ಟಿದೆ?")          # Kannada
+    assert needs_romanizing("মাখন কত?")               # Bengali
+    assert not needs_romanizing("Aaj ka update batao 1.2 kg")
+    assert not needs_romanizing("¿Qué te ha dicho?")  # left as is (not an Indian script)
+
+
+def test_ceevaa_telugu_reply_caption_is_romanized_too(svc):
+    events = []
+
+    async def send_json(e):
+        events.append(e)
+
+    async def send_bytes(b):
+        pass
+
+    table = {"బటర్ ఎంత ఉంది?": "Butter entha undi?", "రెండు పాయింట్ నాలుగు కిలో ఉంది.": "Two point four kilo undi."}
+
+    async def fake_romanize(text):
+        return table.get(text, text)
+
+    async def scenario():
+        conv = svc.conversations.create(svc.clock.now_fn())
+        relay = LiveRelay(svc, FakeSession(), conv, send_json, send_bytes, romanize=fake_romanize)
+        await relay.handle(content(input_transcription=NS(text="బటర్ ఎంత ఉంది?")))
+        await relay.handle(content(output_transcription=NS(text="రెండు పాయింట్ నాలుగు కిలో ఉంది.")))
+        await relay.handle(content(turn_complete=True))
+        await asyncio.gather(*relay.background)
+        return conv
+
+    conv = run(scenario())
+    finals = {(e["role"], e["text"]) for e in events if e["type"] == "transcript" and e["final"]}
+    assert ("assistant", "Two point four kilo undi.") in finals
+    messages = svc.conversations.messages(conv.id)
+    assert [m["text"] for m in messages] == ["Butter entha undi?", "Two point four kilo undi."]
+    assert svc.conversations.get(conv.id).title == "Butter entha undi?"
+
+
+def test_prompt_mirrors_any_language_but_still_guards_against_echo(svc):
+    from app.voice.prompt import build_system_prompt
+    prompt = build_system_prompt(svc)
+    assert "ONLY Hindi" not in prompt
+    assert "any language" in prompt and "language the owner last spoke" in prompt
+    assert "numbers, units and times in English" in prompt
+    assert "do NOT call tools" in prompt  # echo / noise guard is kept
 
 
 def test_confirm_resolves_the_proposal_instead_of_creating_a_new_one(relay, svc):

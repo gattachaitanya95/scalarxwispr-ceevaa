@@ -1,8 +1,9 @@
-"""Turn Gemini's Devanagari transcripts of the owner into Roman Hinglish captions.
+"""Turn captions in Indian scripts (Devanagari, Telugu, Tamil, ...) into Roman letters.
 
-Gemini Live transcribes Hindi speech in Devanagari while Ceevaa's own replies are Roman Hinglish.
-For one consistent, judge-readable script we transliterate the owner's final sentence with a fast
-text model. It runs off the voice path (never delays audio) and falls back to the original text.
+Gemini Live transcribes Indian-language speech in its native script. For one consistent, readable
+script we transliterate each final caption (owner and Ceevaa) with a fast text model, the way people
+type Telugu-English or Hinglish on WhatsApp. It runs off the voice path (never delays audio) and falls
+back to the original text. Other scripts (Arabic, Chinese, ...) are left as they are.
 """
 from __future__ import annotations
 
@@ -12,17 +13,18 @@ import re
 
 log = logging.getLogger("ceevaa.voice")
 
-DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+# Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Sinhala.
+INDIC = re.compile(r"[ऀ-෿]")
 INSTRUCTION = (
-    "Transliterate the Hindi/Hinglish text into Roman script exactly as an Indian would type it in a "
-    "WhatsApp chat (Hinglish). Keep English words in English spelling, keep numbers as digits, do not "
-    "translate, do not add anything. Output only the text."
+    "Transliterate the text into Roman script exactly as an Indian would type that language in a "
+    "WhatsApp chat (Hinglish, Telugu-English, Tamil-English ...). Keep English words in English spelling, "
+    "keep numbers as digits, do not translate, do not add anything. Output only the text."
 )
-TIMEOUT_SECONDS = 6
+TIMEOUT_SECONDS = 12  # off the voice path; owner and Ceevaa captions convert in parallel
 
 
 def needs_romanizing(text: str) -> bool:
-    return bool(DEVANAGARI.search(text))
+    return bool(INDIC.search(text))
 
 
 class Romanizer:

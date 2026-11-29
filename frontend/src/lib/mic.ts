@@ -18,11 +18,11 @@ export function micState(p: {
 
 export const MIC_LABEL: Record<MicState, { title: string; hint: string }> = {
   unsupported: { title: "Voice needs Chrome or Edge", hint: "Type instead below" },
-  idle: { title: "Tap to talk", hint: "Hindi, English ya dono" },
-  listening: { title: "Sun rahi hoon…", hint: "Bolte rahiye · tap to end" },
-  reconnecting: { title: "Mic dobara jud raha hai…", hint: "Ek second" },
-  thinking: { title: "Soch rahi hoon…", hint: "Records check ho rahe hain" },
-  speaking: { title: "Bol rahi hoon…", hint: "Beech mein bol sakte hain · tap to end" },
+  idle: { title: "Tap to talk", hint: "Speak naturally" },
+  listening: { title: "Listening…", hint: "Keep talking · tap to end" },
+  reconnecting: { title: "Reconnecting mic…", hint: "One second" },
+  thinking: { title: "Thinking…", hint: "Checking your records" },
+  speaking: { title: "Speaking…", hint: "Talk over me any time · tap to end" },
 };
 
 const words = (s: string) =>
@@ -79,7 +79,7 @@ export function shouldGiveUp(failures: number[], now: number): boolean {
   return recentFailures(failures, now).length >= MAX_FAILURES;
 }
 
-export const MIC_GAVE_UP = "Mic band ho gaya. Tap karke dobara shuru karein.";
+export const MIC_GAVE_UP = "The mic stopped. Tap to start again.";
 
 /**
  * What a tap on the big mic does. During a session a tap ALWAYS ends it (mic off, speech off),

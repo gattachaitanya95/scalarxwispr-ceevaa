@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { SendIcon } from "./Icons";
 
-const EXAMPLES = ["Aaj ka business update", "1.2 kg butter use hua bulk cake mein", "Kal ke liye worry kyun?"];
+const EXAMPLES = ["Today's business update", "1.2 kg butter used for a bulk cake", "Why worry about tomorrow?"];
 
 /** Text fallback channel (always available; the only input in keyless mode). */
 export function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: string) => void }) {
@@ -24,7 +24,7 @@ export function Composer({ disabled, onSend }: { disabled: boolean; onSend: (tex
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Hindi ya English mein likhiye…"
+          placeholder="Type a message…"
           className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm outline-none placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent/20"
           aria-label="Message Ceevaa"
           maxLength={500}

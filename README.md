@@ -1,6 +1,6 @@
 # Ceevaa: a real-time voice business assistant
 
-> Talk to your business in Hindi-English. Ceevaa reads your real records, confirms before it changes anything,
+> Talk to your business in your own language. Ceevaa reads your real records, confirms before it changes anything,
 > works out the knock-on effects nobody asked about, and keeps an eye on supplier promises.
 
 Demo business: **Sweet Crumbs Bakery, Hyderabad** (fictional). The demo runs on **today's real date (India time)**:
@@ -22,7 +22,7 @@ cp .env.example .env        # then set GEMINI_API_KEY=...
 docker compose up --build
 ```
 
-The header then shows *“Gemini Live · AI voice”* instead of *“Browser speech · not AI”*.
+The *“Browser speech · not AI”* label under the mic then disappears, and you can speak in any language.
 
 - Interactive API docs: http://localhost:3000/api/docs
 - Start over any time with **Reset demo** (sidebar → Demo), or `docker compose down -v` for a fresh volume
@@ -35,7 +35,7 @@ deliveries, alerts, demo controls) is in the **sidebar** (top-right button, with
 ## Conversations
 
 Business data (stock, watches, alerts) is shared; transcripts are separate conversations, listed in the
-left **history** panel (grouped Aaj / Kal / Purani, titled by your first sentence).
+left **history** panel (grouped Today / Yesterday / Earlier, titled by your first sentence).
 
 - A new conversation starts on page load or refresh, after 30 minutes of silence, on a new day, or with
   **New conversation**. It is created on your first words, so empty ones never appear.
@@ -64,7 +64,7 @@ If you name a time that has already passed (“chhe baje tak” at 10 PM), Ceeva
 promised time instead of raising the alert straight away.
 Variations: “200 g butter use hua cake ke liye” (no risk) or “2 kg butter use hua” (bookings at risk → **critical** alert).
 
-## Voice without keys (honest by design)
+## Voice without keys (honest by design, Hindi-English)
 
 | | How | Notes |
 |---|---|---|
@@ -74,7 +74,10 @@ Variations: “200 g butter use hua cake ke liye” (no risk) or “2 kg butter 
 
 ## Live voice (with `GEMINI_API_KEY`)
 
-One tap on the mic opens a streaming session with **Gemini Live** (native audio, Hindi-English):
+One tap on the mic opens a streaming session with **Gemini Live** (native audio):
+
+- **Any language.** Speak Telugu, Tamil, Hindi, English, Kannada, Marathi or a mix; Ceevaa replies in the
+  language you last spoke (mixed with English the way people talk, numbers in English) and switches when you do.
 
 - **The key never reaches the browser.** The browser gets a single-use token (60 s, signed with `SESSION_SECRET`),
   opens `WS /api/voice/ws`, and the backend relays 16 kHz mic audio to Gemini and 24 kHz speech back.
@@ -82,10 +85,11 @@ One tap on the mic opens a streaming session with **Gemini Live** (native audio,
   Stock changes are read back and wait for a clear “haan” before `confirm_pending_action` runs.
 - **Interrupt any time.** Talk over Ceevaa and her audio stops at once.
 - **Alerts are spoken.** A missed supplier deadline is sent into the open session, and Ceevaa tells you without being asked.
-- **Captions in Roman Hinglish** for both sides, saved to the conversation (audio is not stored).
+- **Captions in Roman letters** for every Indian script (Telugu, Tamil, Hindi, ...), both sides, saved to the
+  conversation (audio is not stored). Other scripts are shown as they are.
 - **Echo protection.** Browser echo cancellation, an echo gate that only passes your voice when it is clearly
-  louder than Ceevaa's leaking back into the mic, and a rule to ask *“Maaf kijiye, phir se boliye?”* for anything
-  that isn't Hindi or English. **Headphones** are still the most reliable setup for a demo.
+  louder than Ceevaa's leaking back into the mic, and a rule to ask you to repeat (in your language) when
+  it hears a fragment or something that doesn't fit the conversation, usually in an unexpected language. **Headphones** are still the most reliable setup for a demo.
 
 Known limits: if the connection drops, the session ends and you tap the mic again (no automatic reconnect);
 any unconfirmed change from the dropped session expires, so nothing is applied twice.
@@ -95,8 +99,8 @@ any unconfirmed change from the dropped session expires, so nothing is applied t
 | | Keyless (default) | With `GEMINI_API_KEY` |
 |---|---|---|
 | Business data, calculations, stock updates, confirmations, monitoring, alerts | ✅ real | ✅ same tools |
-| Understanding | Story phrases + guided prompts | Free-form Hindi / English / mixed |
-| Voice | Browser speech in and out (labelled, not AI) | Gemini Live native audio: natural Hindi, streaming, barge-in, spoken alerts |
+| Understanding | Story phrases + guided prompts (English / Hindi-English) | Free-form, any language |
+| Voice | Browser speech in and out (labelled, not AI) | Gemini Live native audio: any language, streaming, barge-in, spoken alerts |
 
 ## Architecture
 
@@ -129,7 +133,7 @@ Design rules the code enforces:
 ## Tests
 
 ```bash
-docker compose exec backend pytest -v      # 126 backend tests: rules, tools, monitoring, API story, real date, Hindi speech, conversations, live relay
+docker compose exec backend pytest -v      # 128 backend tests: rules, tools, monitoring, API story, real date, Hindi speech, conversations, live relay, multilingual captions
 cd frontend && npm ci && npm test          # 34 UI tests: state, formatting, mic logic, audio + echo gate (also run inside the Docker build)
 ```
 
@@ -141,7 +145,7 @@ cd frontend && npm ci && npm test          # 34 UI tests: state, formatting, mic
 | `GEMINI_API_KEY` | empty | Enables live voice |
 | `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Live voice model |
 | `GEMINI_VOICE` | `Kore` | Live voice |
-| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Converts Hindi-script captions to Roman Hinglish |
+| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Converts Indian-script captions to Roman letters |
 | `GOOGLE_SHEET_ID`, `GOOGLE_CREDENTIALS_FILE` | empty | Google Sheets mode (credentials mounted, never committed) |
 | `SESSION_SECRET` | auto | Signs short-lived voice session tokens |
 
