@@ -22,7 +22,7 @@ WORDS: dict[str, str] = {
     "jayenge": "जाएंगे", "jayegi": "जाएगी", "jayega": "जाएगा", "lekin": "लेकिन", "agar": "अगर", "toh": "तो",
     "pad": "पड़", "isse": "इससे", "aur": "और", "dono": "दोनों", "jaate": "जाते", "jaata": "जाता",
     "jaati": "जाती", "khatam": "ख़त्म", "phir": "फिर", "bhi": "भी", "padenge": "पड़ेंगे", "gaya": "गया",
-    "gayi": "गई", "kar": "कर", "diya": "दिया", "ab": "अब", "doon": "दूं", "karein": "करें", "haan": "हाँ",
+    "gayi": "गई", "kar": "कर", "diya": "दिया", "kiya": "किया", "bikte": "बिकते", "hi": "ही", "ab": "अब", "doon": "दूं", "karein": "करें", "haan": "हाँ",
     "pehle": "पहले", "chuka": "चुका", "dobara": "दोबारा", "badla": "बदला", "theek": "ठीक", "yeh": "यह",
     "paaya": "पाया", "sahi": "सही", "baat": "बात", "hisaab": "हिसाब", "jismein": "जिसमें", "shamil": "शामिल",
     "isi": "इसी", "aa": "आ", "shayad": "शायद", "kharidne": "ख़रीदने", "na": "न", "pade": "पड़े",

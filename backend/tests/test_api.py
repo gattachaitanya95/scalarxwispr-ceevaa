@@ -52,9 +52,9 @@ def test_full_guided_story(client):
     # Scene 1
     brief = chat(client, intent="briefing")
     assert brief["language"] == "hi-en"
-    assert "Aaj ke liye 3 confirmed orders hain" in brief["reply"]
+    assert "Aaj 3 confirmed orders hain" in brief["reply"]
     assert "Kal ke liye 24 cupcakes booked hain" in brief["reply"]
-    assert "koi ingredient shortage nahi" in brief["reply"]
+    assert "koi shortage nahi" in brief["reply"]
     assert brief["source_refs"]
 
     # Scene 2: propose, nothing changes, confirm
@@ -62,15 +62,18 @@ def test_full_guided_story(client):
     assert proposal["pending_action"] and butter(client) == 2400
     assert "record kar doon?" in proposal["reply"] and "2.4 kg se 1.2 kg" in proposal["reply"]
     done = chat(client, intent="confirm", args={"pending_action_id": proposal["pending_action"]["id"]})
-    assert "ab stock 1.2 kg hai" in done["reply"] and butter(client) == 1200
-    assert "abhi aap 60 bana sakte hain" in done["reply"]
+    assert "ab butter stock 1.2 kg hai" in done["reply"] and butter(client) == 1200
+    # booked / typical / can make now, in one sentence
+    assert "Kal ke 24 booked cupcakes ho jayenge, par normal Wednesday ko 90 bikte hain aur abhi 60 hi ban sakte hain" in done["reply"]
     assert "lagbhag 30 cupcakes kam pad sakte hain" in done["reply"]
+    assert len(done["reply"]) < 300, done["reply"]  # concise
     assert "capacity 110 ho jayegi" in done["reply"]
 
     # Scene 3
     explain = chat(client, intent="explain_risk")
-    assert "kal ke 24 booked cupcakes confirmed hain" in explain["reply"]
-    assert "Yeh 90 extra orders nahi hain" in explain["reply"]
+    assert "kal ke 24 booked cupcakes ban jayenge" in explain["reply"]
+    assert "Normal Wednesday ko 90 bikte hain" in explain["reply"]
+    assert "booked orders isi mein shamil hain, extra nahi" in explain["reply"]
     assert "capacity 110 ho jayegi" in explain["reply"]
 
     # Scene 4
@@ -145,13 +148,13 @@ def test_small_cake_usage_gives_no_wednesday_shortage(client):
 
     done = chat(client, message="haan")
     assert butter(client) == 2200
-    assert "abhi aap 110 bana sakte hain" in done["reply"]
+    assert "Abhi 110 ban sakte hain" in done["reply"]
     assert "booked orders aur normal demand dono cover" in done["reply"]
     assert "gap khatam" not in done["reply"]  # there is no gap to close
     assert "pending" not in done["reply"]
 
     explain = chat(client, intent="explain_risk")
-    assert explain["reply"].startswith("Kal ke liye butter ka koi risk nahi hai.")
+    assert explain["reply"].startswith("Kal butter ka koi risk nahi")
     assert "Sahi baat hai" not in explain["reply"]
     impact = next(c for c in explain["tool_calls"] if c["name"] == "assess_inventory_impact")
     assert "not needed to cover typical demand" in impact["summary"]  # English fact text for the AI model
@@ -168,7 +171,7 @@ def test_bookings_at_risk_2kg(client):
     assert "phir bhi 20 cupcakes kam padenge" in done
 
     explain = chat(client, intent="explain_risk")["reply"]
-    assert explain.startswith("Dhyan dijiye: kal ke 24 booked cupcakes mein se abhi sirf 20 ban paayenge (4 kam)")
+    assert explain.startswith("Zaroori: kal ke 24 booked cupcakes mein se abhi sirf 20 ban paayenge (4 kam)")
     assert "saare booked orders ho jayenge" in explain
     assert "zaroorat na pade" not in explain
 
@@ -200,3 +203,33 @@ def test_state_includes_tomorrow_outlook(client):
     chat(client, message="haan")
     cupcake = next(o for o in client.get("/api/demo/state").json()["outlook"] if o["product_id"] == "cupcake")
     assert (cupcake["capacity_now"], cupcake["gap_now"], cupcake["capacity_if_pending_arrives"]) == (60, 30, 110)
+
+
+
+def test_yes_it_arrived_records_the_delivery_not_a_bare_yes(client):
+    """Field bug: after the alert, 'Han AA Gaya.' got 'Abhi koi change confirm hone ke liye pending nahi hai.'"""
+    chat(client, intent="track_supplier", args={"deadline": "18:00"})
+    alert = client.post("/api/demo/clock", json={"advance_minutes": 610}).json()["check"]["alerts"][0]
+    assert alert
+    first = chat(client, message="Han AA Gaya.")
+    assert first["intent"] == "record_receipt" and first["pending_action"], first["reply"]
+    assert "receive hua" in first["reply"]
+    again = chat(client, message="Haan aa gayi")  # repeating it confirms the waiting receipt, not a 2nd proposal
+    assert again["intent"] == "confirm" and "receive record kiya" in again["reply"]
+    assert butter(client) == 3400
+
+
+def test_bare_haan_to_the_alert_question_means_it_arrived(client):
+    chat(client, message="Lakshmi Dairy monitor karo")
+    client.post("/api/demo/clock", json={"past_deadline": True})
+    # The alert opens/joins the conversation; a bare "haan" answers its "Kya delivery aa gayi?"
+    reply = chat(client, message="Haan")
+    assert reply["intent"] == "record_receipt" and reply["pending_action"], reply["reply"]
+
+
+def test_not_arrived_is_never_recorded(client):
+    from app.agent.keyless import detect
+    for text in ("Nahi, abhi nahi aayi", "Abhi tak nahi aayi", "Delivery not arrived yet"):
+        assert detect(text)[0] != "record_receipt", text
+    for text in ("Han AA Gaya.", "Yes, the delivery arrived", "Delivery aa gayi", "Haan, maal pahunch gaya"):
+        assert detect(text)[0] == "record_receipt", text

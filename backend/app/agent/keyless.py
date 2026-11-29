@@ -114,12 +114,20 @@ def usage_reason(t: str) -> str:
 USE_WORDS = r"\b(use|used|hua|hui|laga|lag gaya|lagi|consume|consumed|khatam|kharch|ayyindi)\b"
 
 
+RECEIPT = re.compile(r"\b(arrived|received|delivered|aa gaya|aa gayi|aagaya|aagayi|aaya|aayi|aa chuka|aa chuki|"
+                     r"pahunch gaya|pahunch gayi|pahuncha|pahunchi|mil gaya|mil gayi|vachindi|vachesindi)\b")
+NEGATION = re.compile(r"\b(nahi|nahin|not|no|didn't|hasn't|ledu|raledu)\b")
+
+
 def detect(text: str) -> tuple[str | None, dict[str, Any]]:
     t = normalise(text).lower().strip()
-    if YES.match(t):
-        return "confirm", {}
     if NO.match(t):
         return "cancel", {}
+    # "Haan aa gayi" / "Yes, the delivery arrived" is a delivery, not a bare yes ("nahi aayi" is not).
+    if RECEIPT.search(t) and not NEGATION.search(t) and not re.search(r"\b(monitor|track|watch|remind|yaad)\b", t):
+        return "record_receipt", {}
+    if YES.match(t):
+        return "confirm", {}
     ingredient = next((v for k, v in INGREDIENT_WORDS.items() if re.search(rf"\b{k}\b", t)), None)
     if re.search(r"\b(monitor|track|watch|remind|yaad|follow ?up)\b", t):
         args: dict[str, Any] = {}
@@ -128,8 +136,6 @@ def detect(text: str) -> tuple[str | None, dict[str, Any]]:
             args["deadline"] = f"{time.group(1)}:{time.group(2) or '00'}" + (
                 f" {time.group(3)}" if time.group(3) in ("am", "pm") else "")
         return "track_supplier", args
-    if re.search(r"\b(arrived|received|delivered|aa gaya|aagaya|aaya|vachindi)\b", t):
-        return "record_receipt", {}
     qty = parse_quantity(t)
     used = re.search(USE_WORDS, t)
     if qty and (ingredient or used):
@@ -167,6 +173,20 @@ def _target_action(svc: "Services", args: dict[str, Any], conversation_id: str |
     return latest.id if latest else None
 
 
+def _in_context(svc: "Services", intent: str | None, conversation_id: str | None) -> str | None:
+    """Read a short answer against what was just asked."""
+    latest = svc.actions.latest_pending(conversation_id)
+    if intent == "record_receipt" and latest and latest.kind == "record_receipt":
+        return "confirm"  # "aa gayi" again while that receipt waits for a yes
+    if intent == "confirm" and latest is None and conversation_id:
+        messages = svc.conversations.messages(conversation_id)
+        if messages and messages[-1]["speaker"] == "owner":
+            messages = messages[:-1]  # this very answer is already logged
+        if messages and messages[-1]["speaker"] == "alert":
+            return "record_receipt"  # "Haan" to the alert's "Kya delivery aa gayi?"
+    return intent
+
+
 def _resolve_failed(summary: str) -> str:
     """Owner-facing text for a confirm/cancel that could not happen."""
     if any(word in summary for word in ("expired", "cancelled", "No such pending action")):
@@ -202,6 +222,7 @@ def handle(
                 args = {"ingredient_id": awaiting["ingredient_id"], "reason": awaiting["reason"],
                         "quantity": quantity[0], "unit": quantity[1], **{k: v for k, v in args.items()
                                                                           if k not in ("ingredient_id", "reason")}}
+    intent = _in_context(svc, intent, conversation_id)
     turn = Turn(svc)
     repo = svc.repo
     pending = None
