@@ -109,3 +109,13 @@ export function echoReference(record: SpokenRecord, now: number): string {
   if (record.endedAt !== null && now - record.endedAt <= ECHO_TAIL_MS) return record.text;
   return "";
 }
+
+/**
+ * Should this tab read an alert aloud with the browser voice? Every open tab receives every alert.
+ * - With a Gemini key, never: Gemini speaks alerts inside the live session (a second tab, or the
+ *   tab itself, reading it too is the "two voices" bug). Without a session it is shown, not spoken.
+ * - Keyless, only the tab the owner is looking at, so background tabs stay silent.
+ */
+export function shouldReadAlertAloud(p: { liveVoiceConfigured: boolean; tabVisible: boolean }): boolean {
+  return !p.liveVoiceConfigured && p.tabVisible;
+}

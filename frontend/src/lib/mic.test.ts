@@ -89,3 +89,15 @@ describe("isLikelyEcho: contiguous-run rule (field bug: answers to the read-back
     expect(isLikelyEcho("stock 2.2 kg hai", confirmed)).toBe(true);
   });
 });
+
+describe("alert read-aloud (field bug: Gemini and the browser voice both spoke an alert)", async () => {
+  const { shouldReadAlertAloud } = await import("./mic");
+  it("never uses the browser voice when live AI voice is configured", () => {
+    expect(shouldReadAlertAloud({ liveVoiceConfigured: true, tabVisible: true })).toBe(false);
+    expect(shouldReadAlertAloud({ liveVoiceConfigured: true, tabVisible: false })).toBe(false);
+  });
+  it("keyless: only the visible tab reads it", () => {
+    expect(shouldReadAlertAloud({ liveVoiceConfigured: false, tabVisible: true })).toBe(true);
+    expect(shouldReadAlertAloud({ liveVoiceConfigured: false, tabVisible: false })).toBe(false);
+  });
+});

@@ -23,7 +23,7 @@ import {
   api,
 } from "./lib/api";
 import { conversationReducer, initialConversation, needsNewConversation } from "./lib/conversation";
-import { isLikelyEcho, micState, micTapAction } from "./lib/mic";
+import { isLikelyEcho, micState, micTapAction, shouldReadAlertAloud } from "./lib/mic";
 
 const WIDE = "(min-width: 1024px)";
 const isWide = () => window.matchMedia(WIDE).matches;
@@ -89,12 +89,12 @@ export default function App() {
 
   const now = () => state?.clock.now ?? new Date().toISOString();
 
-  const liveActiveRef = useRef(false);
+  const liveModeRef = useRef(false);
   const announce = useCallback(
     (alert: Alert) => {
       dispatch({ type: "alert", alert });
-      // In a live Gemini session the server injects the alert and Gemini speaks it.
-      if (!liveActiveRef.current) speech.speak(alert.message, alert.data?.speech as string | undefined);
+      if (!shouldReadAlertAloud({ liveVoiceConfigured: liveModeRef.current, tabVisible: document.visibilityState === "visible" })) return;
+      speech.speak(alert.message, alert.data?.speech as string | undefined);
     },
     [speech],
   );
@@ -205,10 +205,10 @@ export default function App() {
     }
   };
   const live = useLiveVoice(onLiveEvent);
-  liveActiveRef.current = live.active;
 
   const voice = state?.capabilities.voice;
   const liveMode = !!voice?.configured;
+  liveModeRef.current = liveMode;
   const mState = liveMode
     ? micState({ supported: true, active: live.active, listening: live.status === "live",
                  busy: toolRunning, speaking: live.speaking })
