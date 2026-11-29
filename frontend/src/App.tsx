@@ -215,12 +215,12 @@ export default function App() {
     : micState({ supported: mic.supported, active: mic.active, listening: mic.listening,
                  busy: conv.busy, speaking: speech.speaking });
 
-  const startLive = () => {
+  const startLive = (firstText?: string) => {
     // Same conversation rules as typing: continue unless stale; history-opened ones are resumed.
     const c = currentRef.current;
     const keep = c && (c.explicit || !needsNewConversation(c.lastActivity, Date.now()));
     if (c && !keep) dispatch({ type: "clear" });
-    void live.start(keep ? c!.id : null, !!(keep && c!.past));
+    void live.start(keep ? c!.id : null, !!(keep && c!.past), firstText);
   };
 
   const onMic = () => {
@@ -237,10 +237,15 @@ export default function App() {
     else mic.start();
   };
 
-  /** Chips and typed text go into the live conversation when one is open, else through /api/chat. */
-  const say = (text: string, fallback: () => void) => {
+  /**
+   * One engine per mode. With a Gemini key, typed text, chips and story prompts always go to Gemini:
+   * into the open live session, or they open one. Keyless, they go to the template engine (/api/chat).
+   */
+  const say = (text: string, keyless: () => void) => {
+    if (!liveMode) return keyless();
+    speech.stop();
     if (live.active && live.sendText(text)) return;
-    fallback();
+    startLive(text);
   };
 
   const openSidebar = (next: SidebarTab) => {
@@ -272,7 +277,7 @@ export default function App() {
 
   const onStep = async (step: GuidedStep) => {
     if (!isWide()) setSidebarOpen(false);
-    await run(step.message, { intent: step.intent, args: step.args, message: step.message });
+    say(step.message, () => void run(step.message, { intent: step.intent, args: step.args, message: step.message }));
     setCompleted((done) => new Set(done).add(step.key));
   };
 

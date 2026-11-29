@@ -4,6 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from app.agent.tools import execute
 from app.voice.gemini_live import LiveRelay
 from app.voice.schema import function_declarations, to_gemini_schema
 from app.voice.tokens import TokenError, VoiceTokens
@@ -270,7 +271,7 @@ def test_prompt_mirrors_any_language_but_still_guards_against_echo(svc):
     prompt = build_system_prompt(svc)
     assert "ONLY Hindi" not in prompt
     assert "any language" in prompt and "language the owner last spoke" in prompt
-    assert "numbers, units and times in English" in prompt
+    assert "EVERY number in English" in prompt
     assert "do NOT call tools" in prompt  # echo / noise guard is kept
 
 
@@ -292,3 +293,32 @@ def test_cancel_resolves_as_cancelled(relay):
     run(relay.handle(tool_msg("cancel_pending_action", {"pending_action_id": action_id}, "c2")))
     last = [e for e in relay.events if e["type"] == "tool" and e["status"] == "completed"][-1]
     assert last["resolved"] == {"id": action_id, "status": "cancelled"}
+
+
+def test_prompt_rules_for_risk_numbers_and_english_numbers(svc):
+    from app.voice.prompt import build_system_prompt
+    prompt = build_system_prompt(svc)
+    assert "EVERY number in English" in prompt and "chaalees" in prompt  # named as forbidden
+    assert "typical demand for that weekday" in prompt
+    assert 'Never say "enough"' in prompt
+    assert "EARLIER IN THIS CONVERSATION" not in prompt  # a fresh session has no history
+
+
+def test_session_opened_mid_conversation_knows_history_and_open_proposal(svc):
+    """A chip ('Yes, confirm') that opens a new live session must still confirm the right proposal."""
+    from app.storage.actions import current_conversation
+    from app.voice.prompt import build_system_prompt
+    conv = svc.conversations.create(svc.clock.now_fn())
+    svc.messages.add(conv.id, "owner", "1.3 kilo butter use kiya", "voice", svc.clock.now())
+    svc.messages.add(conv.id, "assistant", "One point three kilo butter, confirm karein?", "voice", svc.clock.now())
+    token = current_conversation.set(conv.id)
+    try:
+        proposal = execute(svc, "propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 1.3, "unit": "kg"})
+    finally:
+        current_conversation.reset(token)
+    prompt = build_system_prompt(svc, conv.id)
+    assert "- owner: 1.3 kilo butter use kiya" in prompt
+    assert "- assistant: One point three kilo butter, confirm karein?" in prompt
+    assert f"pending_action_id {proposal.data['pending_action_id']}" in prompt
+    other = svc.conversations.create(svc.clock.now_fn())
+    assert "OPEN PROPOSAL" not in build_system_prompt(svc, other.id)  # scoped to its conversation

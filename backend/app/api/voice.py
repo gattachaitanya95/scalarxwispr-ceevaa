@@ -75,7 +75,7 @@ async def voice_ws(ws: WebSocket, token: str = "", svc: Services = Depends(get_s
     reason = "ended"
     try:
         async with client.aio.live.connect(
-            model=settings.gemini_live_model, config=live_config(svc, build_system_prompt(svc))
+            model=settings.gemini_live_model, config=live_config(svc, build_system_prompt(svc, conversation.id))
         ) as session:
             relay = LiveRelay(svc, session, conversation, ws.send_json, ws.send_bytes,
                               on_change=lambda why: after_change(svc, why),

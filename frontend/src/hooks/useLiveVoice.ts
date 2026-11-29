@@ -27,6 +27,7 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
   const ws = useRef<WebSocket | null>(null);
   const player = useRef<PcmPlayer | null>(null);
   const mic = useRef<{ stream: MediaStream; ctx: AudioContext } | null>(null);
+  const queued = useRef<string[]>([]); // text sent before the session is ready (e.g. a chip that opened it)
   const handler = useRef(onEvent);
   handler.current = onEvent;
 
@@ -34,6 +35,7 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
     mic.current?.stream.getTracks().forEach((t) => t.stop());
     await mic.current?.ctx.close().catch(() => undefined);
     mic.current = null;
+    queued.current = [];
     await player.current?.close();
     player.current = null;
     const socket = ws.current;
@@ -54,8 +56,9 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
   }, [cleanup]);
 
   const start = useCallback(
-    async (conversationId: string | null, resume: boolean) => {
+    async (conversationId: string | null, resume: boolean, firstText?: string) => {
       setError(null);
+      queued.current = firstText ? [firstText] : [];
       setStatus("connecting");
       try {
         // Create audio contexts inside the tap so browsers allow playback.
@@ -101,7 +104,11 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
           }
           const event = JSON.parse(e.data) as LiveEvent;
           if (event.type !== "transcript") log(event.type, event);
-          if (event.type === "session.ready") setStatus("live");
+          if (event.type === "session.ready") {
+            setStatus("live");
+            for (const text of queued.current) socket.send(JSON.stringify({ type: "text", text }));
+            queued.current = [];
+          }
           if (event.type === "interrupted") player.current?.flush(); // owner barged in
           if (event.type === "error") setError(event.message);
           handler.current(event);
@@ -128,15 +135,22 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
     [cleanup],
   );
 
-  /** Typed text or a tapped chip ("Haan") goes into the same live conversation. */
-  const sendText = useCallback((text: string) => {
-    player.current?.flush();
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      ws.current.send(JSON.stringify({ type: "text", text }));
-      return true;
-    }
-    return false;
-  }, []);
+  /** Typed text or a tapped chip goes into the same live conversation (queued while it is connecting). */
+  const sendText = useCallback(
+    (text: string) => {
+      player.current?.flush();
+      if (status === "live" && ws.current?.readyState === WebSocket.OPEN) {
+        ws.current.send(JSON.stringify({ type: "text", text }));
+        return true;
+      }
+      if (status === "connecting") {
+        queued.current.push(text);
+        return true;
+      }
+      return false;
+    },
+    [status],
+  );
 
   /** Tap while Ceevaa speaks: silence her locally (the server also sees the barge-in via audio). */
   const silence = useCallback(() => player.current?.flush(), []);
