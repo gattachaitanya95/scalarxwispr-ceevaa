@@ -19,7 +19,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from ..agent.tools import REGISTRY, execute
+from ..agent.tools import REGISTRY, ToolResult, execute
 from ..storage.actions import current_conversation
 from ..storage.state import Conversation
 from .romanize import needs_romanizing
@@ -56,6 +56,7 @@ class LiveRelay:
         self.typed_text: str | None = None
         self.system_turn = False  # current turn was triggered by an injected alert, not the owner
         self.awaiting_reply = False  # a tool was called; Gemini speaks in a follow-up turn
+        self.proposed_this_turn: set[str] = set()  # the owner has not had a chance to answer these yet
 
     # ---- browser -> Gemini ------------------------------------------------------------------
     async def send_audio(self, chunk: bytes) -> None:
@@ -123,13 +124,20 @@ class LiveRelay:
             await self.send_json({"type": "tool", "name": fc.name, "status": "started", "args": args, "turn": self.turn})
             token = current_conversation.set(self.conversation.id)
             try:
-                result = execute(self.svc, fc.name, args)
+                if fc.name == "confirm_pending_action" and args.get("pending_action_id") in self.proposed_this_turn:
+                    # Enforced, not just prompted: a change proposed in this reply cannot be confirmed in it.
+                    result = ToolResult(ok=False, summary="Not confirmed: the owner has not answered yet. "
+                                        "Read the change back, ask for confirmation and wait for their yes.",
+                                        error="awaiting_owner")
+                else:
+                    result = execute(self.svc, fc.name, args)
             finally:
                 current_conversation.reset(token)
             payload: dict[str, Any] = {"ok": result.ok, "summary": result.summary}
             # Only propose_* creates a proposal; confirm/cancel results also carry the id but RESOLVE it.
             if fc.name.startswith("propose_") and "pending_action_id" in result.data:
                 payload["pending_action_id"] = result.data["pending_action_id"]
+                self.proposed_this_turn.add(result.data["pending_action_id"])
             resolved = None
             if result.ok and fc.name in ("confirm_pending_action", "cancel_pending_action"):
                 cancelled = fc.name == "cancel_pending_action"
@@ -169,7 +177,7 @@ class LiveRelay:
         if self.romanize is not None:
             for role, message_id, text in (("owner", owner_message_id, owner),
                                            ("assistant", assistant_message_id, assistant)):
-                if message_id is not None and needs_romanizing(text):
+                if message_id is not None and needs_romanizing(text, any_script=role == "assistant"):
                     task = asyncio.create_task(self._romanize(role, message_id, text, self.turn))
                     self.background.add(task)
                     task.add_done_callback(self.background.discard)
@@ -180,11 +188,12 @@ class LiveRelay:
         self.typed_text = None
         self.system_turn = False
         self.awaiting_reply = False
+        self.proposed_this_turn = set()
 
 
     async def _romanize(self, role: str, message_id: int, text: str, turn: int) -> None:
         """Off the voice path: Indian-script caption -> Roman letters, in the UI, log and title."""
-        roman = await self.romanize(text)  # type: ignore[misc]
+        roman = await self.romanize(text, role == "assistant")  # type: ignore[misc]
         if roman == text:
             return
         self.svc.messages.update_text(message_id, roman)

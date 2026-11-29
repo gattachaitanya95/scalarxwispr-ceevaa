@@ -116,6 +116,12 @@ def test_tool_call_executes_server_side_and_answers_model(relay):
     assert relay.changes == []  # read-only tool: no state refresh
 
 
+def owner_answers(relay):
+    """Ceevaa reads the change back and the turn ends; the owner's yes comes in the next turn."""
+    run(relay.handle(content(output_transcription=NS(text="Confirm karein?"))))
+    run(relay.handle(content(turn_complete=True)))
+
+
 def test_voice_stock_change_needs_confirmation_and_applies_once(relay, svc):
     run(relay.handle(tool_msg("propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 1.2, "unit": "kg"})))
     result = relay.session.tool_responses[-1].response["result"]
@@ -123,6 +129,7 @@ def test_voice_stock_change_needs_confirmation_and_applies_once(relay, svc):
     assert svc.repo.get_ingredient("butter").stock_g == 2400  # nothing changes before the yes
     pending = svc.actions.get(action_id)
     assert pending.conversation_id == relay.conversation.id  # scoped to this voice conversation
+    owner_answers(relay)
     run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c2")))
     run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c3")))
     assert svc.repo.get_ingredient("butter").stock_g == 1200
@@ -205,7 +212,7 @@ def test_owner_devanagari_caption_is_romanized_off_the_voice_path(svc):
     async def send_bytes(b):
         pass
 
-    async def fake_romanize(text):
+    async def fake_romanize(text, any_script=False):
         return {"आज का अपडेट बताओ।": "Aaj ka update batao."}.get(text, text)
 
     async def scenario():
@@ -233,6 +240,10 @@ def test_romanizer_covers_every_indian_script_and_skips_the_rest():
     assert needs_romanizing("মাখন কত?")               # Bengali
     assert not needs_romanizing("Aaj ka update batao 1.2 kg")
     assert not needs_romanizing("¿Qué te ha dicho?")  # left as is (not an Indian script)
+    # Ceevaa's own captions: any non-Latin script is a transcription glitch (field bug: "twentyショート")
+    assert needs_romanizing("toh twentyショート avvachu", any_script=True)
+    assert not needs_romanizing("toh twentyショート avvachu")  # owner captions keep other scripts
+    assert not needs_romanizing("Twenty short, café ok", any_script=True)  # accented Latin is fine
 
 
 def test_ceevaa_telugu_reply_caption_is_romanized_too(svc):
@@ -246,7 +257,7 @@ def test_ceevaa_telugu_reply_caption_is_romanized_too(svc):
 
     table = {"బటర్ ఎంత ఉంది?": "Butter entha undi?", "రెండు పాయింట్ నాలుగు కిలో ఉంది.": "Two point four kilo undi."}
 
-    async def fake_romanize(text):
+    async def fake_romanize(text, any_script=False):
         return table.get(text, text)
 
     async def scenario():
@@ -273,12 +284,15 @@ def test_prompt_mirrors_any_language_but_still_guards_against_echo(svc):
     assert "any language" in prompt and "language the owner last spoke" in prompt
     assert "EVERY number in English" in prompt
     assert "do NOT call tools" in prompt  # echo / noise guard is kept
+    assert '"confirm karein?". Do NOT' not in prompt  # field bug: Hindi confirm in a Telugu reply
+    assert "Shortage ledu" in prompt and "owner's language" in prompt
 
 
 def test_confirm_resolves_the_proposal_instead_of_creating_a_new_one(relay, svc):
     """Field bug: after 'Ha, confirm' the UI showed fresh Haan/Nahi chips and 'Not recorded'."""
     run(relay.handle(tool_msg("propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 1, "unit": "kg"})))
     action_id = relay.session.tool_responses[-1].response["result"]["pending_action_id"]
+    owner_answers(relay)
     run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c2")))
     completed = [e for e in relay.events if e["type"] == "tool" and e["status"] == "completed"]
     assert completed[0]["pending_action_id"] == action_id and completed[0]["resolved"] is None
@@ -322,3 +336,22 @@ def test_session_opened_mid_conversation_knows_history_and_open_proposal(svc):
     assert f"pending_action_id {proposal.data['pending_action_id']}" in prompt
     other = svc.conversations.create(svc.clock.now_fn())
     assert "OPEN PROPOSAL" not in build_system_prompt(svc, other.id)  # scoped to its conversation
+
+
+def test_a_proposal_cannot_be_confirmed_in_the_same_reply(relay, svc):
+    """Field bug (real API): Gemini called propose and confirm in one reply, before the owner said yes."""
+    before = svc.repo.get_ingredient("butter").stock_g
+    run(relay.handle(tool_msg("propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 100, "unit": "g"})))
+    action_id = relay.session.tool_responses[-1].response["result"]["pending_action_id"]
+    run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c2")))
+    refused = relay.session.tool_responses[-1].response["result"]
+    assert refused["ok"] is False and "has not answered" in refused["summary"]
+    assert svc.repo.get_ingredient("butter").stock_g == before  # nothing changed
+    assert svc.actions.get(action_id).status == "pending"  # still waiting for the owner
+
+    # Ceevaa asks, the turn ends, the owner says yes in the next turn: now it is confirmed.
+    run(relay.handle(content(output_transcription=NS(text="One hundred gram, confirm karein?"))))
+    run(relay.handle(content(turn_complete=True)))
+    run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c3")))
+    assert relay.session.tool_responses[-1].response["result"]["ok"] is True
+    assert svc.repo.get_ingredient("butter").stock_g == before - 100

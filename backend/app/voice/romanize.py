@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 
 log = logging.getLogger("ceevaa.voice")
 
@@ -18,13 +19,18 @@ INDIC = re.compile(r"[ऀ-෿]")
 INSTRUCTION = (
     "Transliterate the text into Roman script exactly as an Indian would type that language in a "
     "WhatsApp chat (Hinglish, Telugu-English, Tamil-English ...). Keep English words in English spelling, "
-    "keep numbers as digits, do not translate, do not add anything. Output only the text."
+    "keep numbers as digits. An English word written in another script (e.g. ショート) is written as the "
+    "English word (short). Do not translate, do not add anything. Output only the text."
 )
 TIMEOUT_SECONDS = 12  # off the voice path; owner and Ceevaa captions convert in parallel
 
 
-def needs_romanizing(text: str) -> bool:
-    return bool(INDIC.search(text))
+def needs_romanizing(text: str, any_script: bool = False) -> bool:
+    """Indian scripts always. With any_script (Ceevaa's own captions), every non-Latin letter: she only
+    speaks Indian languages and English, so e.g. katakana in her caption is a transcription glitch."""
+    if INDIC.search(text):
+        return True
+    return any_script and any(ch.isalpha() and "LATIN" not in unicodedata.name(ch, "") for ch in text)
 
 
 class Romanizer:
@@ -34,8 +40,8 @@ class Romanizer:
         self.client = genai.Client(api_key=api_key)
         self.model = model
 
-    async def __call__(self, text: str) -> str:
-        if not needs_romanizing(text):
+    async def __call__(self, text: str, any_script: bool = False) -> str:
+        if not needs_romanizing(text, any_script):
             return text
         from google.genai import types
 
@@ -49,7 +55,7 @@ class Romanizer:
                 timeout=TIMEOUT_SECONDS,
             )
             roman = (response.text or "").strip()
-            return roman if roman and not needs_romanizing(roman) else text
+            return roman if roman and not needs_romanizing(roman, any_script) else text
         except Exception:  # captions are cosmetic: never break the conversation over them
             log.warning("romanize failed; keeping the original caption", exc_info=True)
             return text
