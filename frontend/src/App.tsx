@@ -23,7 +23,7 @@ import {
   api,
 } from "./lib/api";
 import { conversationReducer, initialConversation, needsNewConversation } from "./lib/conversation";
-import { isLikelyEcho, micState, micAlreadyAllowed, micTapAction, shouldReadAlertAloud } from "./lib/mic";
+import { isLikelyEcho, micState, micPermission, micTapAction, shouldReadAlertAloud } from "./lib/mic";
 
 const WIDE = "(min-width: 1024px)";
 const isWide = () => window.matchMedia(WIDE).matches;
@@ -226,14 +226,21 @@ export default function App() {
   };
 
   // Key mode: an alert is spoken by Gemini. In an open session the server injects it; with no session
-  // open, this visible tab opens one for it (only if mic access was already granted: never a prompt).
-  // The mic stays on afterwards so the owner can answer ("haan, aa gayi").
+  // open, this visible tab opens one for it (unless the mic is blocked). The mic stays on afterwards so
+  // the owner can answer ("haan, aa gayi").
   const spokenAlerts = useRef(new Set<number>());
   speakAlertLive.current = (alertId: number) => {
     if (spokenAlerts.current.has(alertId)) return; // the HTTP response and the event socket both report it
     spokenAlerts.current.add(alertId);
-    if (live.active || document.visibilityState !== "visible") return;
-    void micAlreadyAllowed().then((ok) => ok && !live.active && startLive({ alertId }));
+    const log = (...a: unknown[]) => console.debug("[ceevaa:alert]", alertId, ...a);
+    if (live.active) return log("live session open: the server speaks it");
+    if (document.visibilityState !== "visible") return log("tab hidden: shown only");
+    void micPermission().then((permission) => {
+      if (permission === "denied") return log("mic blocked: shown only");
+      if (live.active) return log("a session opened meanwhile: the server speaks it");
+      log(`opening a live session to speak it (mic permission: ${permission})`);
+      startLive({ alertId });
+    });
   };
 
   const onMic = () => {

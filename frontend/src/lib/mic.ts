@@ -121,12 +121,15 @@ export function shouldReadAlertAloud(p: { liveVoiceConfigured: boolean; tabVisib
 }
 
 
-/** True only if the page may use the mic without showing a permission prompt. */
-export async function micAlreadyAllowed(): Promise<boolean> {
+/**
+ * Mic permission as the browser reports it. Only "denied" stops an alert from opening a live session:
+ * browsers often report "prompt" even after the owner allowed the mic ("Allow this time"), and that
+ * made alerts silent (field bug). At worst the browser asks once, right after the owner's own action.
+ */
+export async function micPermission(): Promise<PermissionState | "unknown"> {
   try {
-    const status = await navigator.permissions.query({ name: "microphone" as PermissionName });
-    return status.state === "granted";
+    return (await navigator.permissions.query({ name: "microphone" as PermissionName })).state;
   } catch {
-    return false; // browsers without the Permissions API: do not risk a surprise prompt
+    return "unknown"; // no Permissions API: try anyway
   }
 }
