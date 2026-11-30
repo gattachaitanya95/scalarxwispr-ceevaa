@@ -11,7 +11,7 @@ import { Session } from "./components/Session";
 import { Sidebar, type SidebarTab } from "./components/Sidebar";
 import { type AppEvent, useEvents } from "./hooks/useEvents";
 import { useSpeech } from "./hooks/useSpeech";
-import { type LiveEvent, useLiveVoice } from "./hooks/useLiveVoice";
+import { type LiveEvent, useLiveVoice, type LiveFirst } from "./hooks/useLiveVoice";
 import { useSpeechInput } from "./hooks/useSpeechInput";
 import {
   type Alert,
@@ -23,7 +23,7 @@ import {
   api,
 } from "./lib/api";
 import { conversationReducer, initialConversation, needsNewConversation } from "./lib/conversation";
-import { isLikelyEcho, micState, micTapAction, shouldReadAlertAloud } from "./lib/mic";
+import { isLikelyEcho, micState, micAlreadyAllowed, micTapAction, shouldReadAlertAloud } from "./lib/mic";
 
 const WIDE = "(min-width: 1024px)";
 const isWide = () => window.matchMedia(WIDE).matches;
@@ -90,9 +90,11 @@ export default function App() {
   const now = () => state?.clock.now ?? new Date().toISOString();
 
   const liveModeRef = useRef(false);
+  const speakAlertLive = useRef<(alertId: number) => void>(() => undefined);
   const announce = useCallback(
     (alert: Alert) => {
       dispatch({ type: "alert", alert });
+      if (liveModeRef.current) return speakAlertLive.current(alert.id); // key mode: Gemini speaks it
       if (!shouldReadAlertAloud({ liveVoiceConfigured: liveModeRef.current, tabVisible: document.visibilityState === "visible" })) return;
       speech.speak(alert.message, alert.data?.speech as string | undefined);
     },
@@ -215,12 +217,23 @@ export default function App() {
     : micState({ supported: mic.supported, active: mic.active, listening: mic.listening,
                  busy: conv.busy, speaking: speech.speaking });
 
-  const startLive = (firstText?: string) => {
+  const startLive = (first?: LiveFirst) => {
     // Same conversation rules as typing: continue unless stale; history-opened ones are resumed.
     const c = currentRef.current;
     const keep = c && (c.explicit || !needsNewConversation(c.lastActivity, Date.now()));
     if (c && !keep) dispatch({ type: "clear" });
-    void live.start(keep ? c!.id : null, !!(keep && c!.past), firstText);
+    void live.start(keep ? c!.id : null, !!(keep && c!.past), first);
+  };
+
+  // Key mode: an alert is spoken by Gemini. In an open session the server injects it; with no session
+  // open, this visible tab opens one for it (only if mic access was already granted: never a prompt).
+  // The mic stays on afterwards so the owner can answer ("haan, aa gayi").
+  const spokenAlerts = useRef(new Set<number>());
+  speakAlertLive.current = (alertId: number) => {
+    if (spokenAlerts.current.has(alertId)) return; // the HTTP response and the event socket both report it
+    spokenAlerts.current.add(alertId);
+    if (live.active || document.visibilityState !== "visible") return;
+    void micAlreadyAllowed().then((ok) => ok && !live.active && startLive({ alertId }));
   };
 
   const onMic = () => {
@@ -245,7 +258,7 @@ export default function App() {
     if (!liveMode) return keyless();
     speech.stop();
     if (live.active && live.sendText(text)) return;
-    startLive(text);
+    startLive({ text });
   };
 
   const openSidebar = (next: SidebarTab) => {

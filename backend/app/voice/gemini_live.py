@@ -2,6 +2,7 @@
 
 Browser -> server:  binary frames = 16 kHz mono PCM16 mic audio
                     {"type": "text", "text": ...}   typed message / tapped chip ("Haan")
+                    {"type": "alert", "alert_id": N} speak this alert (it fired before the session opened)
                     {"type": "audio_end"}           mic paused
                     {"type": "end"}                 owner ended the conversation
 Server -> browser:  binary frames = 24 kHz mono PCM16 speech
@@ -56,7 +57,8 @@ class LiveRelay:
         self.typed_text: str | None = None
         self.system_turn = False  # current turn was triggered by an injected alert, not the owner
         self.awaiting_reply = False  # a tool was called; Gemini speaks in a follow-up turn
-        self.proposed_this_turn: set[str] = set()  # the owner has not had a chance to answer these yet
+        self.proposed_this_turn: set[str] = set()
+        self.spoken_alerts: set[Any] = set()  # the owner has not had a chance to answer these yet
 
     # ---- browser -> Gemini ------------------------------------------------------------------
     async def send_audio(self, chunk: bytes) -> None:
@@ -79,6 +81,10 @@ class LiveRelay:
         )
 
     async def inject_alert(self, alert: dict[str, Any]) -> None:
+        # The same alert can arrive from the event hub and from the browser: speak it once.
+        if alert.get("id") in self.spoken_alerts:
+            return
+        self.spoken_alerts.add(alert.get("id"))
         facts = alert.get("data", {}).get("message_en") or alert.get("message", "")
         await self.send_text(f"[SYSTEM ALERT] {facts} Tell the owner now, briefly, in the language they were last using.", system=True)
 
@@ -255,6 +261,11 @@ async def pump_browser(relay: LiveRelay, receive: Callable[[], Awaitable[dict[st
             kind = data.get("type")
             if kind == "text" and str(data.get("text", "")).strip():
                 await relay.send_text(str(data["text"])[:1000])
+            elif kind == "alert":
+                # Only the id comes from the browser; the text is the server's own alert record.
+                alert = next((a for a in relay.svc.alerts.list() if a.id == data.get("alert_id")), None)
+                if alert is not None:
+                    await relay.inject_alert(alert.model_dump(mode="json"))
             elif kind == "audio_end":
                 await relay.send_audio_end()
             elif kind == "end":

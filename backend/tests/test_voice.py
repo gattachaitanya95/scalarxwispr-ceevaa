@@ -355,3 +355,25 @@ def test_a_proposal_cannot_be_confirmed_in_the_same_reply(relay, svc):
     run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c3")))
     assert relay.session.tool_responses[-1].response["result"]["ok"] is True
     assert svc.repo.get_ingredient("butter").stock_g == before - 100
+
+
+def test_browser_can_ask_for_an_alert_that_fired_before_the_session(relay, svc):
+    """Key mode, no session open when the deadline passed: the browser opens one and asks Gemini to speak it."""
+    import json as _json
+    from app.monitoring.checks import check_due_commitments
+    execute(svc, "create_monitoring_commitment", {"purchase_id": "PO-501", "deadline": "18:00"})
+    svc.clock.set(svc.clock.now().replace(hour=18, minute=10))
+    alert = check_due_commitments(svc).alerts[0]
+
+    from app.voice.gemini_live import pump_browser
+    inbox = [{"text": _json.dumps({"type": "alert", "alert_id": alert.id})},
+             {"text": _json.dumps({"type": "alert", "alert_id": 99999})},  # unknown id: ignored
+             {"text": _json.dumps({"type": "end"})}]
+
+    async def receive():
+        return inbox.pop(0)
+
+    assert run(pump_browser(relay, receive)) == "owner_ended"
+    run(relay.inject_alert(alert.model_dump(mode="json")))  # the event hub delivers it too: spoken once
+    alerts = [t for t, _ in relay.session.client_content if t.startswith("[SYSTEM ALERT]")]
+    assert len(alerts) == 1 and "unconfirmed" in alerts[0]

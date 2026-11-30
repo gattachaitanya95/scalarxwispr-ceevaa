@@ -14,6 +14,9 @@ export type LiveEvent =
 
 export type LiveStatus = "idle" | "connecting" | "live" | "error";
 
+/** What to send as soon as a session opened for it is ready. */
+export type LiveFirst = { text: string } | { alertId: number };
+
 const log = (...args: unknown[]) => console.debug("[ceevaa:live]", ...args);
 
 /**
@@ -27,7 +30,8 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
   const ws = useRef<WebSocket | null>(null);
   const player = useRef<PcmPlayer | null>(null);
   const mic = useRef<{ stream: MediaStream; ctx: AudioContext } | null>(null);
-  const queued = useRef<string[]>([]); // text sent before the session is ready (e.g. a chip that opened it)
+  // Messages sent before the session is ready (a chip or an alert that opened it).
+  const queued = useRef<Record<string, unknown>[]>([]);
   const handler = useRef(onEvent);
   handler.current = onEvent;
 
@@ -56,9 +60,9 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
   }, [cleanup]);
 
   const start = useCallback(
-    async (conversationId: string | null, resume: boolean, firstText?: string) => {
+    async (conversationId: string | null, resume: boolean, first?: LiveFirst) => {
       setError(null);
-      queued.current = firstText ? [firstText] : [];
+      queued.current = !first ? [] : "text" in first ? [{ type: "text", text: first.text }] : [{ type: "alert", alert_id: first.alertId }];
       setStatus("connecting");
       try {
         // Create audio contexts inside the tap so browsers allow playback.
@@ -106,7 +110,7 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
           if (event.type !== "transcript") log(event.type, event);
           if (event.type === "session.ready") {
             setStatus("live");
-            for (const text of queued.current) socket.send(JSON.stringify({ type: "text", text }));
+            for (const message of queued.current) socket.send(JSON.stringify(message));
             queued.current = [];
           }
           if (event.type === "interrupted") player.current?.flush(); // owner barged in
@@ -144,7 +148,7 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
         return true;
       }
       if (status === "connecting") {
-        queued.current.push(text);
+        queued.current.push({ type: "text", text });
         return true;
       }
       return false;

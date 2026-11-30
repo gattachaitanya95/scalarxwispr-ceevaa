@@ -119,3 +119,14 @@ export function echoReference(record: SpokenRecord, now: number): string {
 export function shouldReadAlertAloud(p: { liveVoiceConfigured: boolean; tabVisible: boolean }): boolean {
   return !p.liveVoiceConfigured && p.tabVisible;
 }
+
+
+/** True only if the page may use the mic without showing a permission prompt. */
+export async function micAlreadyAllowed(): Promise<boolean> {
+  try {
+    const status = await navigator.permissions.query({ name: "microphone" as PermissionName });
+    return status.state === "granted";
+  } catch {
+    return false; // browsers without the Permissions API: do not risk a surprise prompt
+  }
+}
