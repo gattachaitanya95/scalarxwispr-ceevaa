@@ -1,15 +1,17 @@
 // Voice session logic kept pure so it can be unit-tested without a browser.
 
-export type MicState = "unsupported" | "idle" | "listening" | "reconnecting" | "thinking" | "speaking";
+export type MicState = "unsupported" | "idle" | "connecting" | "listening" | "reconnecting" | "thinking" | "speaking";
 
 export function micState(p: {
   supported: boolean;
   active: boolean; // the owner wants the mic on
   listening?: boolean; // the browser is actually capturing (defaults to `active`)
+  connecting?: boolean; // a live session is being set up (first start, not a drop)
   busy: boolean;
   speaking: boolean;
 }): MicState {
   if (!p.supported) return "unsupported";
+  if (p.connecting) return "connecting";
   if (p.speaking) return "speaking"; // replies (and alerts) can speak even outside a mic session
   if (p.busy) return "thinking";
   if (!p.active) return "idle";
@@ -19,6 +21,7 @@ export function micState(p: {
 export const MIC_LABEL: Record<MicState, { title: string; hint: string }> = {
   unsupported: { title: "Voice needs Chrome or Edge", hint: "Type instead below" },
   idle: { title: "Tap to talk", hint: "Speak naturally" },
+  connecting: { title: "Connecting…", hint: "Getting ready, one moment" },
   listening: { title: "Listening…", hint: "Keep talking · tap to end" },
   reconnecting: { title: "Reconnecting mic…", hint: "One second" },
   thinking: { title: "Thinking…", hint: "Checking your records" },
@@ -132,4 +135,14 @@ export async function micPermission(): Promise<PermissionState | "unknown"> {
   } catch {
     return "unknown"; // no Permissions API: try anyway
   }
+}
+
+
+/**
+ * Live mode mic tap. While a session is being set up a tap is ignored: it used to stop the session
+ * that was about to start (an alert opening one, or the owner's own first tap tapped twice).
+ */
+export function liveMicTap(status: "idle" | "connecting" | "live" | "error"): "start" | "stop" | "ignore" {
+  if (status === "connecting") return "ignore";
+  return status === "live" ? "stop" : "start";
 }

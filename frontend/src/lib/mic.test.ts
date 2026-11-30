@@ -101,3 +101,19 @@ describe("alert read-aloud (field bug: Gemini and the browser voice both spoke a
     expect(shouldReadAlertAloud({ liveVoiceConfigured: false, tabVisible: false })).toBe(false);
   });
 });
+
+
+describe("connecting state (live mode)", async () => {
+  const { micState, liveMicTap, MIC_LABEL } = await import("./mic");
+  it("shows Connecting while a live session is being set up, not Reconnecting", () => {
+    const state = micState({ supported: true, active: true, listening: false, connecting: true, busy: false, speaking: false });
+    expect(state).toBe("connecting");
+    expect(MIC_LABEL[state].title).toBe("Connecting…");
+  });
+  it("ignores a tap while connecting, so it cannot cancel the session that is starting", () => {
+    expect(liveMicTap("connecting")).toBe("ignore");
+    expect(liveMicTap("live")).toBe("stop");
+    expect(liveMicTap("idle")).toBe("start");
+    expect(liveMicTap("error")).toBe("start");
+  });
+});

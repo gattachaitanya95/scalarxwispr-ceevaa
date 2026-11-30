@@ -13,13 +13,16 @@ interface Props {
 export function MicButton({ state, interim, modeLabel, compact = false, onPress }: Props) {
   const label = MIC_LABEL[state];
   const live = state === "listening" || state === "speaking";
+  const connecting = state === "connecting";
   return (
     <div className="flex flex-col items-center text-center">
       <div className={`relative grid place-items-center transition-all ${compact ? "h-32 w-32" : "h-44 w-44 sm:h-52 sm:w-52"}`}>
         {live && <span className="absolute inset-3 rounded-full bg-accent/25 animate-ring" />}
+        {connecting && <span className="absolute inset-3 rounded-full bg-accent/15 animate-pulse" />}
         {live && <span className="absolute inset-3 rounded-full bg-accent/20 animate-ring [animation-delay:1.2s]" />}
         <button
           onClick={onPress}
+          aria-busy={connecting}
           aria-label={state === "idle" || state === "unsupported" ? "Start conversation" : "End conversation"}
           aria-pressed={state !== "idle" && state !== "unsupported"}
           className={`relative grid place-items-center rounded-full shadow-sm transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-accent/40 ${

@@ -23,7 +23,7 @@ import {
   api,
 } from "./lib/api";
 import { conversationReducer, initialConversation, needsNewConversation } from "./lib/conversation";
-import { isLikelyEcho, micState, micPermission, micTapAction, shouldReadAlertAloud } from "./lib/mic";
+import { isLikelyEcho, micState, liveMicTap, micPermission, micTapAction, shouldReadAlertAloud } from "./lib/mic";
 
 const WIDE = "(min-width: 1024px)";
 const isWide = () => window.matchMedia(WIDE).matches;
@@ -213,7 +213,7 @@ export default function App() {
   liveModeRef.current = liveMode;
   const mState = liveMode
     ? micState({ supported: true, active: live.active, listening: live.status === "live",
-                 busy: toolRunning, speaking: live.speaking })
+                 connecting: live.status === "connecting", busy: toolRunning, speaking: live.speaking })
     : micState({ supported: mic.supported, active: mic.active, listening: mic.listening,
                  busy: conv.busy, speaking: speech.speaking });
 
@@ -247,8 +247,9 @@ export default function App() {
     speech.stop(); // a tap always silences Ceevaa
     setInterim("");
     if (liveMode) {
-      if (live.active) void live.stop();
-      else startLive();
+      const action = liveMicTap(live.status);
+      if (action === "stop") void live.stop();
+      else if (action === "start") startLive();
       return;
     }
     const action = micTapAction({ supported: mic.supported, active: mic.active });
