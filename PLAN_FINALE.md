@@ -327,3 +327,34 @@ entities and relationships, which is why the egg perturbation and the two-produc
   9 AM, 80); missing fields come back `null` with confidence 0. Total 15.7 s, of which 9 s was uploading the
   5 MB photo, so M5 resizes images (~1600 px JPEG) before submitting. Sources come as `region_norm` boxes per
   field, usable for highlighting on the source image. No SDK needed: `httpx` (already a dependency) is enough.
+
+### M1 — passed (11 Dec 2026)
+- Backend **166 passed** (135 existing, updated to the finale fixture, + 31 new in `tests/test_finale_fixture.py`),
+  locally and inside the container. Frontend **39 passed**, `tsc` clean.
+- Canonical schema v2: `inventory_items` (dimension + base unit), `product_requirements` (Decimal qty),
+  `item_packs`, `entity_aliases`, `settings`, `customers`, `suppliers`, `supplier_items`. An old volume is
+  rebuilt and reseeded (conversations and preferences kept); eggs are never reinterpreted from 9,000 g.
+- T01 (six items with units), T02 (10-day mean 80, 2 Dec = 94 stored once, 8-Wednesday mean 90) pass.
+  Capacities: butter 120 binds; flour 450, sugar 400, eggs 280, milk 320.
+- Units: kg/g/ml/litre/pieces/eggs convert; `500 ml` of butter and `1.2 kg` of eggs are refused; `3 trays` asks
+  for the tray size (T22) and works once a pack is configured; half an egg per cupcake is exact.
+- Simulated clock: "Simulated · Tue 8 Dec 2026" from 08:00 IST, ticks, jumps forward only, reset returns to 08:00,
+  never auto-resets; real-date mode kept behind `DEMO_CLOCK_MODE=real`.
+- Docker (no keys): consume 1.2 kg → confirm → 1.2 kg / 60 / 30 short / 110; double confirm changes nothing;
+  data survives a backend restart; reset restores the seed. UI shows the six items in their units, today's
+  orders with Completed / Ready chips, and the simulated clock chip.
+- Owner decision (11 Dec, after a live voice check): the business update is customer orders only (today's
+  orders and status, tomorrow's bookings). No stock, shortage risk or supplier deliveries in it, ever.
+  Inventory and risk come up when the owner reports using an ingredient (the confirmed consumption carries
+  the impact) or asks directly. Same rule in the voice prompt, the English tool summary and the no-key reply.
+  Scene 1 of the blueprint is adjusted accordingly.
+- Live voice check fixes (11 Dec), all generic rules on live data, none special-cased:
+  after any confirmed usage the reply gives new stock, booked / typical / can make, then a demand check:
+  every ingredient against today's unmade orders (confirmed, not ready or fulfilled) plus tomorrow's demand
+  (max of confirmed bookings and typical sales, products sharing an ingredient added up); a shortfall for
+  today's orders is reported first as urgent, and tomorrow's capacity reserves stock for today's orders, naming only the short ingredients with the amount short, and any open delivery
+  with supplier, amount, due time and what it fixes. No reorder-level warnings (owner's rule, 11 Dec). Same in the no-key reply and the prompt.
+  Owner captions in a non-Indian script (e.g. "haan" heard as Chinese) are re-read with Ceevaa's previous
+  line as context, never adding words or numbers.
+- Naming note: `ingredient_id` stays in ids and tool arguments (bakery profile word for an inventory item);
+  purchase quantities keep `ordered_g`/`received_g` names until purchase lines replace them in M3.

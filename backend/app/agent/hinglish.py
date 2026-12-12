@@ -9,15 +9,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .format import clock_time, grams, ingredient_name, join_list, product_name
+from .format import clock_time, ingredient_name, join_list, product_name, qty
 
 if TYPE_CHECKING:
     from ..business_data.base import BusinessRepository
     from ..storage.state import Commitment
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
+
+from ..domain.impact import demand_check
 
 LANGUAGE = "hi-en"
+STATUS = {"fulfilled": "complete", "ready": "pickup ke liye ready", "confirmed": "confirmed"}
 CONFIRM_PROMPT = "Confirm karein (haan / nahi)."
 
 
@@ -42,37 +45,16 @@ def briefing(repo: "BusinessRepository", data: dict[str, Any]) -> str:
     parts: list[str] = []
     orders = data["today_orders"]
     if orders:
+        status = _and([f"{n} {STATUS.get(k, k)}" for k, n in data["today_status"].items()])
         items = _and([_count(repo, o["product_id"], o["quantity"]) for o in orders])
-        parts.append(f"Aaj {len(orders)} confirmed orders hain: {items}.")
+        parts.append(f"Aaj {len(orders)} orders hain: {status} ({items}).")
     else:
-        parts.append("Aaj koi confirmed order nahi hai.")
+        parts.append("Aaj koi order nahi hai.")
     if data["tomorrow_booked"]:
         booked = _and([_count(repo, pid, n) for pid, n in data["tomorrow_booked"].items()])
         parts.append(f"Kal ke liye {booked} booked hain.")
-    butter = next((i for i in data["inventory"] if i["id"] == "butter"), None)
-    facts = [f"Butter {grams(butter['stock_g'])} hai"] if butter else []
-    for po in data["incoming"]:
-        day = "aaj" if po["expected_at"][:10] == data["date"] else "kal"
-        facts.append(f"{po['supplier_name']} ka {grams(po['ordered_g'] - po['received_g'])} "
-                     f"{ingredient_name(repo, po['ingredient_id'])} {day} {_time(po['expected_at'])} tak aana hai")
-    if facts:
-        parts.append(", ".join(facts) + ".")
-    if data["low_stock"]:
-        parts.append("Reorder level se neeche: " + _and([ingredient_name(repo, i) for i in data["low_stock"]]) + ".")
-    if data["risks"]:
-        # Unmet bookings first: they are the most urgent fact of the day.
-        for r in sorted(data["risks"], key=lambda r: r["booked_covered"]):
-            limit = ingredient_name(repo, r["binding_ingredient"])
-            if not r["booked_covered"]:
-                parts.append(f"Zaroori: {booked_shortfall(repo, r)}, {limit} ki wajah se.")
-            else:
-                parts.append(
-                    f"Dhyan dijiye: kal {limit} ki wajah se sirf {r['capacity_now']} {_pl(repo, r['product_id'])} "
-                    f"ban sakte hain, normal {r['baseline']['weekday']} demand {r['baseline_units']} hai."
-                )
-    else:
-        parts.append("Kal ki normal demand ke liye koi shortage nahi.")
-    return " ".join(parts)
+    return " ".join(parts)  # orders only (owner's rule, 11 Dec); stock and risk come after reported usage
+
 
 
 # ---- impact -----------------------------------------------------------------------------
@@ -82,10 +64,15 @@ def booked_shortfall(repo: "BusinessRepository", p: dict[str, Any]) -> str:
             f"{p['capacity_now']} ban paayenge ({p['booked_shortfall']} kam)")
 
 
-def pending_line(repo: "BusinessRepository", p: dict[str, Any], pending_g: int, supplier: str | None = None) -> str:
-    """What the unreceived delivery would change. Only meaningful when there is a gap."""
+def pending_line(
+    repo: "BusinessRepository", p: dict[str, Any], pending: int, ingredient_id: str, supplier: str | None = None,
+    named: bool = False,
+) -> str:
+    """What the unreceived delivery would change. Only meaningful when there is a gap.
+    named=True: `supplier` is already a full delivery phrase from deliveries()."""
     pl = _pl(repo, p["product_id"])
-    who = f"{supplier} ka {grams(pending_g)}" if supplier else f"Pending {grams(pending_g)}"
+    amount = qty(repo, ingredient_id, pending)
+    who = supplier if named and supplier else f"{supplier} ka {amount}" if supplier else f"Pending {amount}"
     cap = p["capacity_if_pending_arrives"]
     if not p["booked_covered_if_pending_arrives"]:
         return (f"{who} aa bhi jaye toh sirf {cap} banenge, booked orders poore nahi honge: "
@@ -98,10 +85,25 @@ def pending_line(repo: "BusinessRepository", p: dict[str, Any], pending_g: int, 
     return f"{who} aa gaya toh capacity {cap} ho jayegi, phir bhi {p['gap_if_pending_arrives']} {pl} kam padenge."
 
 
-def impact(repo: "BusinessRepository", assessment: dict[str, Any]) -> str:
-    """Booked / typical / can make now, in one or two short sentences."""
+def deliveries(repo: "BusinessRepository", purchases: list[Any], today: str) -> str:
+    """'Lakshmi Dairy ka 1 kg butter (aaj 6:00 PM tak aana hai, abhi aaya nahi)'"""
+    def one(p: Any) -> str:
+        p = p if isinstance(p, dict) else p.model_dump(mode="json")
+        day = "aaj" if p["expected_at"][:10] == today else "kal"
+        return (f"{p['supplier_name']} ka {qty(repo, p['ingredient_id'], p['ordered_g'] - p['received_g'])} "
+                f"{ingredient_name(repo, p['ingredient_id'])} ({day} {_time(p['expected_at'])} tak)")
+    return _and([one(p) for p in purchases])
+
+
+def impact(repo: "BusinessRepository", assessment: dict[str, Any], today: str | None = None) -> str:
+    """Booked / typical / can make now, then only the ingredients that fall short, and what deliveries fix."""
     lines: list[str] = []
-    for p in assessment["products"]:
+    target = date.fromisoformat(str(assessment["target_date"])[:10])
+    today = today or str(target - timedelta(days=1))  # the assessment is for the next day
+    products = assessment["products"]
+    urgent, rest = shortfalls(repo, target, today, products)
+    lines.append(urgent)  # today's orders come before tomorrow
+    for p in products:
         pl, weekday = _pl(repo, p["product_id"]), p["baseline"]["weekday"]
         if not p["booked_covered"]:
             lines.append(f"Zaroori: {booked_shortfall(repo, p)}. Normal {weekday} ke hisaab se "
@@ -112,32 +114,69 @@ def impact(repo: "BusinessRepository", assessment: dict[str, Any]) -> str:
                          f"lagbhag {p['gap_now']} {pl} kam pad sakte hain.")
         else:
             lines.append(f"Abhi {p['capacity_now']} ban sakte hain: booked orders aur normal demand dono cover.")
-        # The pending delivery only matters to the owner when there is a gap for it to close.
-        if assessment["pending_g"] and p["gap_now"] > 0:
-            lines.append(pending_line(repo, p, assessment["pending_g"]))
-    return " ".join(lines)
+    lines.append(rest)
+    return " ".join(line for line in lines if line)
+
+
+def shortfalls(repo: "BusinessRepository", target: date, today: str, products: list[dict[str, Any]]) -> tuple[str, str]:
+    """Every ingredient against today's unmade orders plus the next day's demand; only short items are named."""
+    check = demand_check(repo, date.fromisoformat(today), target)
+    if not check.demand and not check.today_orders:
+        return "", ""
+    if not check.shortfalls:
+        return "", "Saare ingredients kaafi hain."
+    urgent_line = ""
+    urgent = [s for s in check.shortfalls if s.short_today]
+    if urgent:
+        urgent_line = ("Zaroori: aaj ke orders ke liye " + _and([
+            f"{ingredient_name(repo, s.ingredient_id)} {qty(repo, s.ingredient_id, s.short_today)}" for s in urgent])
+            + " kam hai.")
+    parts = ["Kami: " + _and([f"{ingredient_name(repo, s.ingredient_id)} {qty(repo, s.ingredient_id, s.short)}"
+                              for s in check.shortfalls]) + ", baaki sab kaafi."]
+    for s in check.shortfalls:
+        if not s.pending_purchases:
+            parts.append(f"{ingredient_name(repo, s.ingredient_id).capitalize()} ki koi delivery aane wali nahi.")
+    coming = [s for s in check.shortfalls if s.pending_purchases]
+    if coming:
+        who = _and([deliveries(repo, s.pending_purchases, today) for s in coming])
+        caps = check.capacity_if_pending_arrives
+        if len(products) == 1 and products[0]["product_id"] in caps:
+            p = dict(products[0])
+            cap = caps[p["product_id"]]
+            p |= {"capacity_if_pending_arrives": cap, "booked_covered_if_pending_arrives": cap >= p["booked_units"],
+                  "gap_if_pending_arrives": max(0, check.demand[p["product_id"]] - cap)}
+            parts.append(pending_line(repo, p, 0, coming[0].ingredient_id, who, named=True))
+        else:
+            parts.append(f"{who} aa gaya toh " + _and([f"{n} {_pl(repo, pid)}" for pid, n in caps.items()])
+                         + " ban sakenge.")
+    return urgent_line, " ".join(parts)
 
 
 # ---- write flow --------------------------------------------------------------------------
 def readback(repo: "BusinessRepository", data: dict[str, Any]) -> str:
-    item = ingredient_name(repo, data["ingredient_id"])
+    item_id = data["ingredient_id"]
+    item = ingredient_name(repo, item_id)
+    amount = qty(repo, item_id, data["amount"])
+    what = amount if data.get("base_unit") == "piece" else f"{amount} {item}"
     if data["kind"] == "record_receipt":
-        return (f"{data['supplier_name']} se {grams(data['grams'])} {item} receive hua ({data['purchase_id']}), "
+        return (f"{data['supplier_name']} se {what} receive hua ({data['purchase_id']}), "
                 f"record kar doon? {CONFIRM_PROMPT}")
-    return (f"{grams(data['grams'])} {item} {data['reason']} ke liye use hua, record kar doon? "
-            f"Stock {grams(data['stock_before_g'])} se {grams(data['stock_after_g'])} ho jayega. {CONFIRM_PROMPT}")
+    return (f"{what} {data['reason']} ke liye use hua, record kar doon? "
+            f"Stock {qty(repo, item_id, data['stock_before'])} se {qty(repo, item_id, data['stock_after'])} ho jayega. "
+            f"{CONFIRM_PROMPT}")
 
 
 def confirmed(repo: "BusinessRepository", data: dict[str, Any]) -> str:
     if data.get("already_committed"):
         return "Yeh pehle hi record ho chuka hai, dobara kuch nahi badla."
     change = data["change"]
-    item = ingredient_name(repo, change["ingredient_id"])
+    item_id = change["ingredient_id"]
+    item = ingredient_name(repo, item_id)
     if change["kind"] == "record_receipt":
-        head = (f"Ho gaya, {change['supplier_name']} ka {grams(change['received_now_g'])} receive record kiya. "
-                f"Ab {item} stock {grams(change['stock_after_g'])} hai.")
+        head = (f"Ho gaya, {change['supplier_name']} ka {qty(repo, item_id, change['received_now'])} receive record kiya. "
+                f"Ab {item} stock {qty(repo, item_id, change['stock_after'])} hai.")
     else:
-        head = f"Ho gaya, ab {item} stock {grams(change['stock_after_g'])} hai."
+        head = f"Ho gaya, ab {item} stock {qty(repo, item_id, change['stock_after'])} hai."
     return f"{head} {impact(repo, data['impact'])}".strip()
 
 
@@ -150,7 +189,10 @@ EXPIRED = "Yeh change expire ho chuka hai, kuch nahi badla. Dobara boliye toh ph
 
 
 def ask_quantity(repo: "BusinessRepository", ingredient_id: str) -> str:
-    return f"Kitna {ingredient_name(repo, ingredient_id)} use hua? Jaise '1.2 kilo' ya '200 gram' boliye."
+    item = repo.get_ingredient(ingredient_id)
+    example = {"ml": "'500 ml' ya '1 litre'", "piece": "'12 eggs' ya '20 pieces'"}.get(
+        item.base_unit if item else "g", "'1.2 kilo' ya '200 gram'")
+    return f"Kitna {ingredient_name(repo, ingredient_id)} use hua? Jaise {example} boliye."
 NO_OPEN_PURCHASE = "Abhi koi open purchase nahi hai."
 UNSUPPORTED = (
     "Yeh abhi samajh nahi aaya. Aise boliye: 'Aaj ka business update' ya '1.2 kilo butter use hua'. "
@@ -181,9 +223,9 @@ def explain_risk(repo: "BusinessRepository", assessment: dict[str, Any]) -> str:
              else f"Zaroori: {booked_shortfall(repo, p)}."]
     parts.append(f"{typical} Abhi {p['capacity_now']} hi ban sakte hain, toh lagbhag {p['gap_now']} kam."
                  if p["booked_covered"] else f"{typical} Normal demand se lagbhag {p['gap_now']} kam.")
-    if assessment["pending_g"]:
+    if assessment["pending"]:
         supplier = assessment["pending_purchases"][0]["supplier_name"] if assessment["pending_purchases"] else None
-        parts.append(pending_line(repo, p, assessment["pending_g"], supplier))
+        parts.append(pending_line(repo, p, assessment["pending"], assessment["ingredient_id"], supplier))
     return " ".join(parts)
 
 
@@ -211,9 +253,10 @@ def missed_delivery_alert(
 ) -> tuple[str, str]:
     """(title, message). Says 'confirm nahi hui' (unconfirmed), never that the delivery failed."""
     item = ingredient_name(repo, purchase.ingredient_id)
-    partial = (f" ({grams(purchase.ordered_g)} mein se sirf {grams(purchase.received_g)} record hua)"
+    q = lambda value: qty(repo, purchase.ingredient_id, value)  # noqa: E731
+    partial = (f" ({q(purchase.ordered_g)} mein se sirf {q(purchase.received_g)} record hua)"
                if purchase.received_g else "")
-    parts = [f"{purchase.supplier_name} se {grams(purchase.outstanding_g)} {item} ki delivery ({purchase.id}, "
+    parts = [f"{purchase.supplier_name} se {q(purchase.outstanding_g)} {item} ki delivery ({purchase.id}, "
              f"{_time(commitment.deadline)} tak aani thi) abhi tak confirm nahi hui{partial}."]
     if worst is not None:
         pl = product_name(repo, worst["product_id"], plural=True)

@@ -15,7 +15,11 @@ from .common import capabilities, publish_alerts
 
 router = APIRouter(prefix="/api", tags=["demo"])
 
-BUSINESS = {"name": "Sweet Crumbs Bakery", "city": "Hyderabad", "owner_language": "Hindi-English"}
+def business(svc: Services) -> dict:
+    s = svc.repo.settings()
+    return {"name": s.get("business_name", "Sweet Crumbs Bakery"), "city": s.get("city", "Hyderabad"),
+            "type": s.get("business_type"), "currency": s.get("currency", "INR"),
+            "tax_profile": s.get("tax_profile", "not_configured"), "owner_language": "Telugu / Hindi / English"}
 
 
 @router.get("/demo/state")
@@ -25,13 +29,15 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
     tomorrow = today + timedelta(days=1)
     alerts = svc.alerts.list()
     return {
-        "business": BUSINESS,
+        "business": business(svc),
         "clock": {"now": svc.clock.now().isoformat(), "today": today.isoformat(),
-                  "simulated": svc.clock.offset().total_seconds() > 0},
+                  "mode": "simulated" if svc.clock.simulated else "real",
+                  "simulated": svc.clock.simulated or svc.clock.offset().total_seconds() > 0,
+                  "jumped": svc.clock.offset().total_seconds() > 0, "label": svc.clock.label()},
         "capabilities": capabilities(),
         "products": [p.model_dump(mode="json") for p in repo.list_products()],
         "inventory": [i.model_dump(mode="json") for i in repo.list_ingredients()],
-        "orders_today": [o.model_dump(mode="json") for o in repo.list_orders(today, "confirmed")],
+        "orders_today": [o.model_dump(mode="json") for o in repo.list_orders(today) if o.status != "cancelled"],
         "orders_tomorrow": [o.model_dump(mode="json") for o in repo.list_orders(tomorrow, "confirmed")],
         "outlook": [p.model_dump(mode="json") for p in tomorrow_outlook(repo, today)],
         "purchases": [p.model_dump(mode="json") | {"outstanding_g": p.outstanding_g} for p in repo.list_purchases()],

@@ -8,19 +8,28 @@ from datetime import date, datetime
 from typing import Protocol
 
 from .models import (
+    Customer,
+    EntityAlias,
     Ingredient,
     InventoryMovement,
+    ItemPack,
     MovementResult,
     Order,
     Product,
     Purchase,
     RecipeLine,
     SalesRecord,
+    Supplier,
+    SupplierItem,
 )
 
 
 class BusinessDataError(ValueError):
     """Validation failure the caller can explain to the owner (unknown item, negative stock...)."""
+
+
+class NeedsClarification(BusinessDataError):
+    """The request is valid but cannot be completed without the owner's answer (e.g. an unknown pack size)."""
 
 
 class BusinessRepository(Protocol):
@@ -32,6 +41,14 @@ class BusinessRepository(Protocol):
     def list_ingredients(self) -> list[Ingredient]: ...
     def get_recipe(self, product_id: str) -> list[RecipeLine]: ...
     def products_using(self, ingredient_id: str) -> list[str]: ...
+    def get_setting(self, key: str, default: str | None = None) -> str | None: ...
+    def settings(self) -> dict[str, str]: ...
+    def get_pack(self, ingredient_id: str, pack_name: str) -> ItemPack | None: ...
+    def resolve_alias(self, entity_type: str, name: str) -> str | None: ...
+    def list_aliases(self, entity_type: str | None = None) -> list[EntityAlias]: ...
+    def list_customers(self) -> list[Customer]: ...
+    def list_suppliers(self) -> list[Supplier]: ...
+    def list_supplier_items(self, ingredient_id: str | None = None) -> list[SupplierItem]: ...
     def list_orders(self, fulfilment_date: date | None = None, status: str | None = None) -> list[Order]: ...
     def list_sales(self, product_id: str, before: date) -> list[SalesRecord]: ...
     def list_purchases(self, ingredient_id: str | None = None, open_only: bool = False) -> list[Purchase]: ...
@@ -42,7 +59,7 @@ class BusinessRepository(Protocol):
     def apply_movement(
         self,
         ingredient_id: str,
-        delta_g: int,
+        delta: int,
         reason: str,
         reference: str | None,
         idempotency_key: str,

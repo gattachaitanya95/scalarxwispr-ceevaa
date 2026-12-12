@@ -10,41 +10,77 @@ import os
 import sqlite3
 import threading
 
+SCHEMA_VERSION = "2"  # 2 = finale canonical model (units per item, requirements, packs, aliases)
+
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS products (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, unit TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, unit TEXT NOT NULL,
+    price TEXT,  -- Decimal rupees per unit; NULL = not configured
+    active INTEGER NOT NULL DEFAULT 1
 );
-CREATE TABLE IF NOT EXISTS ingredients (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, stock_g INTEGER NOT NULL CHECK (stock_g >= 0),
-    reorder_level_g INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
+-- Every stock quantity is an integer in the item's base unit (g, ml or piece).
+CREATE TABLE IF NOT EXISTS inventory_items (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL,
+    dimension TEXT NOT NULL CHECK (dimension IN ('mass', 'volume', 'count')),
+    base_unit TEXT NOT NULL CHECK (base_unit IN ('g', 'ml', 'piece')),
+    on_hand INTEGER NOT NULL CHECK (on_hand >= 0),
+    reorder_level INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS recipes (
+-- Quantity of an item per produced unit, as an exact Decimal string ("0.5" eggs). Missing row = UNKNOWN, never 0.
+CREATE TABLE IF NOT EXISTS product_requirements (
     product_id TEXT NOT NULL REFERENCES products(id),
-    ingredient_id TEXT NOT NULL REFERENCES ingredients(id),
-    grams_per_unit INTEGER NOT NULL CHECK (grams_per_unit > 0),
+    ingredient_id TEXT NOT NULL REFERENCES inventory_items(id),
+    qty_per_unit TEXT NOT NULL, recipe_version INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (product_id, ingredient_id)
+);
+-- Owner-approved packaging conversions ("tray" of eggs = 30 pieces). No row = ask, never guess.
+CREATE TABLE IF NOT EXISTS item_packs (
+    ingredient_id TEXT NOT NULL REFERENCES inventory_items(id), pack_name TEXT NOT NULL,
+    pack_size INTEGER NOT NULL CHECK (pack_size > 0), PRIMARY KEY (ingredient_id, pack_name)
+);
+-- Names people use for canonical entities ("makhan" -> butter, "Lakshmi" -> lakshmi_dairy).
+CREATE TABLE IF NOT EXISTS entity_aliases (
+    entity_type TEXT NOT NULL, alias TEXT NOT NULL, entity_id TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'seed', approved_at TEXT,
+    PRIMARY KEY (entity_type, alias)
+);
+CREATE TABLE IF NOT EXISTS customers (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT, preferred_contact TEXT, source TEXT NOT NULL DEFAULT 'seed'
+);
+CREATE TABLE IF NOT EXISTS suppliers (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT, default_terms TEXT
+);
+-- What a supplier sells: pack size in the item's base unit and price per pack (NULL = unknown).
+CREATE TABLE IF NOT EXISTS supplier_items (
+    supplier_id TEXT NOT NULL REFERENCES suppliers(id),
+    ingredient_id TEXT NOT NULL REFERENCES inventory_items(id),
+    pack_size INTEGER NOT NULL CHECK (pack_size > 0), price_per_pack TEXT,
+    PRIMARY KEY (supplier_id, ingredient_id)
 );
 CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, customer TEXT NOT NULL, product_id TEXT NOT NULL REFERENCES products(id),
     quantity INTEGER NOT NULL CHECK (quantity > 0), order_date TEXT NOT NULL,
-    fulfilment_date TEXT NOT NULL, channel TEXT NOT NULL, status TEXT NOT NULL
+    fulfilment_date TEXT NOT NULL, channel TEXT NOT NULL,
+    status TEXT NOT NULL  -- confirmed | ready | fulfilled | cancelled
 );
 CREATE TABLE IF NOT EXISTS purchases (
     id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL, supplier_name TEXT NOT NULL,
-    ingredient_id TEXT NOT NULL REFERENCES ingredients(id),
+    ingredient_id TEXT NOT NULL REFERENCES inventory_items(id),
     ordered_g INTEGER NOT NULL CHECK (ordered_g > 0),
     received_g INTEGER NOT NULL DEFAULT 0 CHECK (received_g >= 0),
     expected_at TEXT NOT NULL, status TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sales_history (
     date TEXT NOT NULL, product_id TEXT NOT NULL REFERENCES products(id),
-    quantity INTEGER NOT NULL CHECK (quantity >= 0), PRIMARY KEY (date, product_id)
+    quantity INTEGER NOT NULL CHECK (quantity >= 0), source TEXT NOT NULL DEFAULT 'seed',
+    PRIMARY KEY (date, product_id)
 );
 CREATE TABLE IF NOT EXISTS inventory_movements (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, ingredient_id TEXT NOT NULL REFERENCES ingredients(id),
-    delta_g INTEGER NOT NULL, reason TEXT NOT NULL, reference TEXT,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ingredient_id TEXT NOT NULL REFERENCES inventory_items(id),
+    delta INTEGER NOT NULL, reason TEXT NOT NULL, reference TEXT,
     created_at TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE,
-    stock_after_g INTEGER NOT NULL
+    stock_after INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -77,7 +113,12 @@ CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NUL
 """
 
 # Tables restored from CSV on reset (business data + their audit log).
-BUSINESS_TABLES = ("inventory_movements", "sales_history", "purchases", "orders", "recipes", "ingredients", "products")
+BUSINESS_TABLES = (
+    "inventory_movements", "sales_history", "purchases", "orders", "supplier_items", "suppliers", "customers",
+    "entity_aliases", "item_packs", "product_requirements", "inventory_items", "products", "settings",
+)
+# Prototype (schema 1) tables, dropped when an old Docker volume is opened.
+LEGACY_TABLES = ("recipes", "ingredients")
 # Assistant state cleared on demo reset (preferences survive).
 ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages", "conversations")
 
@@ -98,8 +139,30 @@ class Database:
         self.conn.execute("PRAGMA foreign_keys = ON")
         if path != ":memory:":
             self.conn.execute("PRAGMA journal_mode = WAL")
+        self._upgrade_schema()
         self.conn.executescript(SCHEMA)
         self._migrate()
+        self.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+
+    def _upgrade_schema(self) -> None:
+        """An older schema is rebuilt, not migrated: demo business data is reseeded from the CSV fixture.
+
+        Conversations, messages and preferences are kept; business data and the assistant state that
+        refers to it (pending actions, commitments, alerts) are dropped.
+        """
+        tables = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "meta" not in tables:
+            return  # brand-new database
+        row = self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        if row and row["value"] == SCHEMA_VERSION:
+            return
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        for table in (*BUSINESS_TABLES, *LEGACY_TABLES, "pending_actions", "commitments", "alerts"):
+            self.conn.execute(f"DROP TABLE IF EXISTS {table}")
+        self.conn.execute(
+            "DELETE FROM meta WHERE key IN ('seeded', 'anchor_date', 'clock_offset_seconds', 'clock_sim_anchor')"
+        )
+        self.conn.execute("PRAGMA foreign_keys = ON")
 
     def _migrate(self) -> None:
         for table, column, sql_type in MIGRATIONS:

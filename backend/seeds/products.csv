@@ -1,4 +1,4 @@
-id,name,unit,active
-cupcake,Vanilla Butter Cupcake,piece,1
-cake_1kg,Celebration Cake (1 kg),piece,1
-cookie,Butter Cookie,piece,1
+id,name,unit,price,active
+cupcake,Vanilla Butter Cupcake,piece,80,1
+cake_1kg,Chocolate Cake (1 kg),piece,900,1
+cookie,Butter Cookie,piece,15,1

@@ -71,13 +71,16 @@ class Turn:
 INGREDIENT_WORDS = {
     "butter": "butter", "makhan": "butter", "makkhan": "butter", "venna": "butter",
     "flour": "flour", "maida": "flour", "sugar": "sugar", "cheeni": "sugar", "chini": "sugar",
-    "egg": "eggs", "eggs": "eggs", "anda": "eggs", "ande": "eggs", "cocoa": "cocoa",
+    "egg": "eggs", "eggs": "eggs", "anda": "eggs", "ande": "eggs", "guddu": "eggs", "guddlu": "eggs",
+    "milk": "milk", "doodh": "milk", "dudh": "milk", "paalu": "milk",
+    "chocolate": "chocolate", "cocoa": "chocolate",
 }
-DEVANAGARI_INGREDIENTS = {"बटर": "butter", "मक्खन": "butter", "मैदा": "flour", "चीनी": "sugar", "अंडे": "eggs"}
+DEVANAGARI_INGREDIENTS = {"बटर": "butter", "मक्खन": "butter", "मैदा": "flour", "चीनी": "sugar", "अंडे": "eggs",
+                          "दूध": "milk", "चॉकलेट": "chocolate"}
 DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 # Normalise common Hindi-script words to the Roman forms the matcher understands.
 DEVANAGARI_WORDS = {
-    "किलोग्राम": "kg", "किलो": "kg", "ग्राम": "g", "हाँ": "haan", "हां": "haan", "जी हाँ": "haan", "नहीं": "nahi",
+    "किलोग्राम": "kg", "किलो": "kg", "ग्राम": "g", "लीटर": "litre", "हाँ": "haan", "हां": "haan", "जी हाँ": "haan", "नहीं": "nahi",
     "नही": "nahi", "मॉनिटर": "monitor", "ट्रैक": "track", "याद": "yaad", "क्यों": "kyun", "अपडेट": "update",
     "ब्रीफिंग": "briefing", "आ गई": "aa gaya", "आ गया": "aa gaya", "यूज़": "use", "यूज": "use", "रिस्क": "risk",
     "केक": "cake", "कपकेक": "cupcake", "बल्क": "bulk", "चेक": "check", "डिलीवरी": "delivery",
@@ -92,7 +95,8 @@ def normalise(text: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
-QTY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|kgs|kilo|kilos|g|gm|gms|gram|grams)\b")
+QTY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|kgs|kilo|kilos|g|gm|gms|gram|grams|ml|l|litres?|liters?|ltr|"
+                 r"pieces?|pcs|eggs?|ande|anda|trays?|packets?|packs?)\b")
 YES = re.compile(r"^\s*(yes|yeah|yep|haan|haa|han|ha|ji|ji haan|confirm|confirmed|ok|okay|theek hai|thik hai|sure|avunu)\b")
 NO = re.compile(r"^\s*(no|nope|nahi|nahin|nako|cancel|mat|vaddu)\b")
 TIME = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|baje|ki|ke)?\b")
@@ -249,7 +253,7 @@ def handle(
         if not po:
             reply = hinglish.NO_OPEN_PURCHASE
         else:
-            extra = {"quantity": args["quantity"], "unit": args.get("unit", "g")} if args.get("quantity") else {}
+            extra = {"quantity": args["quantity"], "unit": args.get("unit")} if args.get("quantity") else {}
             reply, pending = _propose(turn, "propose_purchase_receipt", purchase_id=po, **extra)
     elif intent == "confirm":
         action_id = _target_action(svc, args, conversation_id)

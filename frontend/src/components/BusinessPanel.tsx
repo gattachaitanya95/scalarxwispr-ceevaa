@@ -1,5 +1,5 @@
-import type { DemoState, Outlook } from "../lib/api";
-import { clockTime, dayLabel, grams } from "../lib/format";
+import type { DemoState, Ingredient, Outlook } from "../lib/api";
+import { clockTime, dayLabel, quantity } from "../lib/format";
 import { TruckIcon } from "./Icons";
 
 const STATUS = {
@@ -7,6 +7,21 @@ const STATUS = {
   baseline_at_risk: { label: "Short of typical demand", cls: "bg-warn-soft text-warn" },
   bookings_at_risk: { label: "Bookings at risk", cls: "bg-crit-soft text-crit" },
 } as const;
+
+const ORDER_STATUS: Record<string, { label: string; cls: string }> = {
+  fulfilled: { label: "Completed", cls: "bg-ok-soft text-ok" },
+  ready: { label: "Ready for pickup", cls: "bg-info-soft text-info" },
+  confirmed: { label: "Confirmed", cls: "bg-surface text-muted" },
+};
+
+function amount(state: DemoState, ingredientId: string, value: number) {
+  const item = state.inventory.find((i) => i.id === ingredientId);
+  return item ? quantity(value, item.base_unit, item.name) : String(value);
+}
+
+function itemAmount(i: Ingredient, value = i.on_hand) {
+  return quantity(value, i.base_unit, i.name);
+}
 
 function productName(state: DemoState, id: string) {
   const name = state.products.find((p) => p.id === id)?.name ?? id;
@@ -85,20 +100,20 @@ export function BusinessPanel({ state }: { state: DemoState }) {
           <div className="label">Inventory</div>
           <div className="mt-1 flex items-baseline justify-between">
             <h3 className="text-base font-bold">Butter</h3>
-            <span className="text-xl font-bold tabular-nums">{grams(butter.stock_g)}</span>
+            <span className="text-xl font-bold tabular-nums">{itemAmount(butter)}</span>
           </div>
           <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-2">
             <div
-              className={`h-full rounded-full ${butter.stock_g < butter.reorder_level_g ? "bg-crit" : "bg-accent"}`}
-              style={{ width: `${Math.min(100, (butter.stock_g / 3000) * 100)}%` }}
+              className={`h-full rounded-full ${butter.on_hand < butter.reorder_level ? "bg-crit" : "bg-accent"}`}
+              style={{ width: `${Math.min(100, (butter.on_hand / 3000) * 100)}%` }}
             />
           </div>
-          <div className="mt-1 text-[11px] text-muted">Reorder level {grams(butter.reorder_level_g)} · pending deliveries not counted</div>
+          <div className="mt-1 text-[11px] text-muted">Reorder level {itemAmount(butter, butter.reorder_level)} · pending deliveries not counted</div>
           <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
             {others.map((i) => (
               <li key={i.id} className="flex justify-between">
                 <span className="text-muted">{i.name.replace(/\s*\(.*\)/, "")}</span>
-                <span className="tabular-nums">{grams(i.stock_g)}</span>
+                <span className={`tabular-nums ${i.on_hand < i.reorder_level ? "text-crit" : ""}`}>{itemAmount(i)}</span>
               </li>
             ))}
           </ul>
@@ -113,11 +128,11 @@ export function BusinessPanel({ state }: { state: DemoState }) {
               <TruckIcon className="h-4 w-4 text-muted" />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-semibold">
-                  {p.supplier_name} · {grams(p.ordered_g)} {p.ingredient_id}
+                  {p.supplier_name} · {amount(state, p.ingredient_id, p.ordered_g)} {p.ingredient_id}
                 </div>
                 <div className="text-[11px] text-muted">
                   {p.id} · due {dayLabel(p.expected_at)}, {clockTime(p.expected_at)}
-                  {p.received_g > 0 && p.status !== "received" ? ` · ${grams(p.received_g)} received` : ""}
+                  {p.received_g > 0 && p.status !== "received" ? ` · ${amount(state, p.ingredient_id, p.received_g)} received` : ""}
                 </div>
               </div>
               <div className="flex flex-col items-end gap-1">
@@ -139,10 +154,15 @@ export function BusinessPanel({ state }: { state: DemoState }) {
         <div className="label mb-2">Today's orders · {dayLabel(state.clock.today)}</div>
         <ul className="divide-y divide-line text-sm">
           {state.orders_today.map((o) => (
-            <li key={o.id} className="flex justify-between py-1.5">
-              <span className="truncate">{o.customer}</span>
-              <span className="shrink-0 tabular-nums text-muted">
-                {o.quantity} × {productName(state, o.product_id).toLowerCase()}
+            <li key={o.id} className="flex items-center justify-between gap-2 py-1.5">
+              <span className="min-w-0 truncate">{o.customer}</span>
+              <span className="flex shrink-0 items-center gap-2">
+                <span className="tabular-nums text-muted">
+                  {o.quantity} × {productName(state, o.product_id).toLowerCase()}
+                </span>
+                {ORDER_STATUS[o.status] && (
+                  <span className={`chip !py-0.5 text-[10px] ${ORDER_STATUS[o.status].cls}`}>{ORDER_STATUS[o.status].label}</span>
+                )}
               </span>
             </li>
           ))}
@@ -158,9 +178,9 @@ export function BusinessPanel({ state }: { state: DemoState }) {
                 <span className="truncate text-muted">
                   {clockTime(m.created_at)} · {m.reason.replace(/_/g, " ")}
                 </span>
-                <span className={`tabular-nums ${m.delta_g < 0 ? "text-crit" : "text-ok"}`}>
-                  {m.delta_g > 0 ? "+" : "−"}
-                  {grams(Math.abs(m.delta_g))} {m.ingredient_id} → {grams(m.stock_after_g)}
+                <span className={`tabular-nums ${m.delta < 0 ? "text-crit" : "text-ok"}`}>
+                  {m.delta > 0 ? "+" : "−"}
+                  {amount(state, m.ingredient_id, Math.abs(m.delta))} {m.ingredient_id} → {amount(state, m.ingredient_id, m.stock_after)}
                 </span>
               </li>
             ))}

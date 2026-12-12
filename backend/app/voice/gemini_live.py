@@ -54,6 +54,7 @@ class LiveRelay:
         self.turn = 0
         self.owner_text = ""
         self.assistant_text = ""
+        self.previous_assistant = ""  # Ceevaa's last finished line: context for a misheard owner caption
         self.typed_text: str | None = None
         self.system_turn = False  # current turn was triggered by an injected alert, not the owner
         self.awaiting_reply = False  # a tool was called; Gemini speaks in a follow-up turn
@@ -183,10 +184,15 @@ class LiveRelay:
         if self.romanize is not None:
             for role, message_id, text in (("owner", owner_message_id, owner),
                                            ("assistant", assistant_message_id, assistant)):
-                if message_id is not None and needs_romanizing(text, any_script=role == "assistant"):
-                    task = asyncio.create_task(self._romanize(role, message_id, text, self.turn))
+                # Any non-Latin script, for both: the owner speaks Indian languages or English, so e.g. "好"
+                # for "haan" is a mishearing (owner field bug), and katakana in Ceevaa's line is a glitch.
+                if message_id is not None and needs_romanizing(text, any_script=True):
+                    context = self.previous_assistant if role == "owner" else None  # captured now, not when run
+                    task = asyncio.create_task(self._romanize(role, message_id, text, self.turn, context))
                     self.background.add(task)
                     task.add_done_callback(self.background.discard)
+        if assistant:
+            self.previous_assistant = assistant
         if owner or assistant:
             await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
         self.turn += 1
@@ -197,9 +203,12 @@ class LiveRelay:
         self.proposed_this_turn = set()
 
 
-    async def _romanize(self, role: str, message_id: int, text: str, turn: int) -> None:
+    async def _romanize(self, role: str, message_id: int, text: str, turn: int, context: str | None = None) -> None:
         """Off the voice path: Indian-script caption -> Roman letters, in the UI, log and title."""
-        roman = await self.romanize(text, role == "assistant")  # type: ignore[misc]
+        if role == "owner":
+            roman = await self.romanize(text, True, context)  # type: ignore[misc]
+        else:
+            roman = await self.romanize(text, True)  # type: ignore[misc]
         if roman == text:
             return
         self.svc.messages.update_text(message_id, roman)

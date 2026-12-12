@@ -13,14 +13,17 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..business_data.base import BusinessDataError
+from ..business_data.base import BusinessDataError, NeedsClarification
+
+STATUS_WORDS = {"fulfilled": "completed", "ready": "ready for collection", "confirmed": "confirmed"}
 from ..domain.briefing import build_briefing
-from ..domain.capacity import ingredient_requirements, production_capacity
+from ..domain.capacity import ingredient_requirements, plain_number, production_capacity
 from ..domain.forecast import weekday_baseline
-from ..domain.impact import ImpactAssessment, assess_inventory_impact
+from ..domain.impact import ImpactAssessment, assess_inventory_impact, demand_check
 from ..domain.inventory import record_consumption
+from ..domain.units import normalize_quantity
 from ..monitoring.checks import check_due_commitments, create_purchase_watch
-from .format import clock_time, counted, day_name, grams, ingredient_name, join_list, product_name
+from .format import clock_time, counted, day_name, ingredient_name, join_list, product_name, qty
 
 if TYPE_CHECKING:
     from ..deps import Services
@@ -64,6 +67,8 @@ def execute(svc: "Services", name: str, raw_args: dict[str, Any] | None) -> Tool
     except ValidationError as exc:
         problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
         return ToolResult(ok=False, summary=f"Invalid arguments: {problems}", error="invalid_arguments")
+    except NeedsClarification as exc:
+        return ToolResult(ok=False, summary="Ask the owner: " + str(exc), error="needs_clarification")
     except BusinessDataError as exc:
         return ToolResult(ok=False, summary=str(exc), error="business_rule")
 
@@ -96,18 +101,14 @@ def resolve_date(svc: "Services", value: str | None, default_offset_days: int = 
         raise BusinessDataError(f"Could not understand the date '{value}'. Use YYYY-MM-DD.") from exc
 
 
-def to_grams(quantity: float, unit: str) -> int:
-    factor = {"g": 1, "gram": 1, "grams": 1, "kg": 1000, "kgs": 1000, "kilo": 1000, "kilogram": 1000}.get(unit.lower())
-    if factor is None:
-        raise BusinessDataError(f"Unsupported unit '{unit}'. Use g or kg.")
-    value = round(quantity * factor)
-    if value <= 0:
-        raise BusinessDataError("Quantity must be positive")
-    return value
+UNIT_HELP = ("Unit the owner used: g, kg, ml, l/litre, pieces (or the item's name, e.g. eggs), or a pack word "
+             "like tray. Packs without a configured size make the tool ask instead of guessing.")
 
 
 def require_ingredient(svc: "Services", ingredient_id: str):
-    ingredient = svc.repo.get_ingredient(ingredient_id.strip().lower())
+    """By id or by a known alias ('makhan' -> butter, 'anda' -> eggs)."""
+    key = ingredient_id.strip().lower()
+    ingredient = svc.repo.get_ingredient(key) or svc.repo.get_ingredient(svc.repo.resolve_alias("item", key) or "")
     if ingredient is None:
         known = ", ".join(i.id for i in svc.repo.list_ingredients())
         raise BusinessDataError(f"Unknown ingredient '{ingredient_id}'. Known: {known}")
@@ -115,25 +116,77 @@ def require_ingredient(svc: "Services", ingredient_id: str):
 
 
 def require_product(svc: "Services", product_id: str):
-    product = svc.repo.get_product(product_id.strip().lower())
+    key = product_id.strip().lower()
+    product = svc.repo.get_product(key) or svc.repo.get_product(svc.repo.resolve_alias("product", key) or "")
     if product is None:
         known = ", ".join(p.id for p in svc.repo.list_products())
         raise BusinessDataError(f"Unknown product '{product_id}'. Known: {known}")
     return product
 
 
+def deliveries_phrase(svc: "Services", purchases: list[Any]) -> str:
+    """"Lakshmi Dairy's 1 kg butter delivery due 6:00 PM today (not yet received)"."""
+    repo, today = svc.repo, svc.clock.today()
+    return join_list([
+        f"{p.supplier_name}'s {qty(repo, p.ingredient_id, p.outstanding_g)} {ingredient_name(repo, p.ingredient_id)} "
+        f"delivery due {clock_time(p.expected_at)} {day_name(p.expected_at.date(), today)} (not yet received)"
+        for p in purchases
+    ])
+
+
+def shortfall_summary(svc: "Services", target: date) -> tuple[str, str]:
+    """(urgent line for today's orders, the rest): every ingredient against today's unmade orders plus the
+    next day's demand; only short items are named."""
+    repo = svc.repo
+    check = demand_check(repo, svc.clock.today(), target)
+    if not check.demand and not check.today_orders:
+        return "", ""
+    day = day_name(target, svc.clock.today())
+    scope = f"today's orders and {day}'s demand" if check.today_orders else f"{day}'s demand"
+    if not check.shortfalls:
+        return "", (f"Every ingredient covers today's orders and {day}'s demand." if check.today_orders
+                    else f"Every ingredient covers the demand for {day}.")
+    urgent_line = ""
+    urgent = [s for s in check.shortfalls if s.short_today]
+    if urgent:
+        urgent_line = "URGENT: not enough for today's orders still to be made: " + join_list([
+            f"{ingredient_name(repo, s.ingredient_id)} {qty(repo, s.ingredient_id, s.short_today)} short"
+            for s in urgent]) + "."
+    lines: list[str] = []
+    lines.append(f"Short for {scope}: " + join_list([
+        f"{ingredient_name(repo, s.ingredient_id)} ({qty(repo, s.ingredient_id, s.short)} short: needs "
+        f"{qty(repo, s.ingredient_id, s.required)}"
+        + (f", {qty(repo, s.ingredient_id, s.required_today)} of it for today's orders" if s.required_today else "")
+        + f", has {qty(repo, s.ingredient_id, s.on_hand)})"
+        for s in check.shortfalls
+    ]) + ". Every other ingredient is enough.")
+    for s in check.shortfalls:
+        item = ingredient_name(repo, s.ingredient_id)
+        if not s.pending_purchases:
+            lines.append(f"No {item} delivery is expected.")
+            continue
+        covered = (f"{item} is covered" if s.short_if_pending_arrives == 0
+                   else f"{item} is still {qty(repo, s.ingredient_id, s.short_if_pending_arrives)} short")
+        lines.append(f"If {deliveries_phrase(svc, s.pending_purchases)} arrives, {covered}.")
+    if any(s.pending for s in check.shortfalls):
+        lines.append("With the expected deliveries in, you can make " + join_list([
+            f"{n} {product_name(repo, pid, plural=True)}" for pid, n in check.capacity_if_pending_arrives.items()
+        ]) + ".")
+    return urgent_line, " ".join(lines)
+
+
 def impact_summary(svc: "Services", assessment: ImpactAssessment, include_stock: bool = True) -> str:
+    """Booked / typical / can make for the products that use the item, then the ingredient shortfalls."""
     repo = svc.repo
     item = ingredient_name(repo, assessment.ingredient_id)
-    lines = [f"{item.capitalize()} stock is {grams(assessment.stock_g)}."] if include_stock else []
+    urgent, shortfalls = shortfall_summary(svc, assessment.target_date)
+    lines = [f"{item.capitalize()} stock is {qty(repo, assessment.ingredient_id, assessment.stock)}."] if include_stock else []
+    lines.append(urgent)  # today's orders come before tomorrow
     for p in assessment.products:
         name_pl = product_name(repo, p.product_id, plural=True)
-        grams_per = next(
-            line.grams_per_unit for line in repo.get_recipe(p.product_id) if line.ingredient_id == assessment.ingredient_id
-        )
         lines.append(
             f"Over the past {p.baseline.weeks_found} {p.baseline.weekday}s, total {product_name(repo, p.product_id)} "
-            f"sales averaged {p.baseline_units}. Each needs {grams_per} g of {item}, so you can make {p.capacity_now} now."
+            f"sales averaged {p.baseline_units}; you can make {p.capacity_now} now."
         )
         if not p.booked_covered:
             lines.append(
@@ -147,25 +200,14 @@ def impact_summary(svc: "Services", assessment: ImpactAssessment, include_stock:
             )
         else:
             lines.append(f"That covers the {p.booked_units} booked and typical demand.")
-        if assessment.pending_g and p.gap_now > 0:
-            lines.append(
-                f"If the pending {grams(assessment.pending_g)} arrives, capacity rises to {p.capacity_if_pending_arrives}"
-                + (" and the gap closes." if p.gap_if_pending_arrives == 0 else f", still {p.gap_if_pending_arrives} short.")
-                + ("" if p.booked_covered else
-                   " That would cover all bookings." if p.booked_covered_if_pending_arrives else
-                   " Bookings would still not be covered; more stock must be arranged.")
-            )
-        elif assessment.pending_g:
-            lines.append(
-                f"The pending {grams(assessment.pending_g)} (not yet received) is not needed to cover typical demand."
-            )
-    return " ".join(lines)
+    lines.append(shortfalls)
+    return " ".join(line for line in lines if line)
 
 
 def impact_refs(assessment: ImpactAssessment) -> list[str]:
-    refs = [f"ingredients:{assessment.ingredient_id}"]
+    refs = [f"inventory_items:{assessment.ingredient_id}"]
     for p in assessment.products:
-        refs += [f"recipes:{p.product_id}", f"sales_history:{p.product_id}@{p.baseline.weekday}x{p.baseline.weeks_found}",
+        refs += [f"product_requirements:{p.product_id}", f"sales_history:{p.product_id}@{p.baseline.weekday}x{p.baseline.weeks_found}",
                  f"orders:{p.product_id}@{p.target_date.isoformat()}"]
     refs += [f"purchases:{po.id}" for po in assessment.pending_purchases]
     return refs
@@ -185,8 +227,11 @@ def get_business_briefing(svc: "Services", args: BriefingArgs) -> ToolResult:
     parts = []
     if b.today_orders:
         # Name each customer: two orders of the same size must not read like a repetition.
-        items = join_list([f"{counted(repo, o.product_id, o.quantity)} for {o.customer}" for o in b.today_orders])
-        parts.append(f"You have {len(b.today_orders)} confirmed orders {today_word}: {items}.")
+        items = join_list([f"{counted(repo, o.product_id, o.quantity)} for {o.customer}"
+                           + ("" if o.status == "confirmed" else f" ({STATUS_WORDS.get(o.status, o.status)})")
+                           for o in b.today_orders])
+        status = join_list([f"{n} {STATUS_WORDS.get(k, k)}" for k, n in b.today_status.items()])
+        parts.append(f"You have {len(b.today_orders)} orders {today_word}: {status}. {items[0].upper() + items[1:]}.")
         per_product: dict[str, int] = {}
         for o in b.today_orders:
             per_product[o.product_id] = per_product.get(o.product_id, 0) + o.quantity
@@ -194,46 +239,27 @@ def get_business_briefing(svc: "Services", args: BriefingArgs) -> ToolResult:
         if repeated:
             parts.append("In total: " + join_list([counted(repo, pid, per_product[pid]) for pid in repeated]) + ".")
     else:
-        parts.append(f"No confirmed orders {today_word}.")
+        parts.append(f"No orders {today_word}.")
     if b.tomorrow_booked:
         booked = join_list([counted(repo, pid, n) for pid, n in b.tomorrow_booked.items()])
         parts.append(f"{day_name(day + timedelta(days=1), svc.clock.today()).capitalize()}, {booked} are booked.")
-    butter = repo.get_ingredient("butter")
-    if butter:
-        parts.append(f"Butter stock is {grams(butter.stock_g)}.")
-    for po in b.incoming:
-        parts.append(
-            f"{po.supplier_name} is expected to deliver {grams(po.outstanding_g)} of "
-            f"{ingredient_name(repo, po.ingredient_id)} by {clock_time(po.expected_at)} "
-            f"{day_name(po.expected_at.date(), day)} (not yet received)."
-        )
-    if b.low_stock:
-        parts.append("Below reorder level: " + join_list([ingredient_name(repo, i) for i in b.low_stock]) + ".")
-    if b.risks:
-        for r in sorted(b.risks, key=lambda r: r.booked_covered):  # unmet bookings first
-            prefix = (f"URGENT: only {r.capacity_now} of {r.booked_units} booked can be made "
-                      f"({r.booked_shortfall} short). " if not r.booked_covered else "Risk: ")
-            parts.append(
-                f"{prefix}{product_name(repo, r.product_id)} capacity is {r.capacity_now} against typical "
-                f"{r.baseline.weekday} demand of {r.baseline_units} ({r.binding_ingredient} is the limit)."
-            )
-    else:
-        parts.append("No ingredient shortages against typical demand for the next day, so no action is needed yet.")
-    refs = [f"orders:{o.id}" for o in b.today_orders] + ["ingredients:*"] + [f"purchases:{p.id}" for p in b.incoming]
+    # Owner's rule (11 Dec): the business update is customer orders only. Stock, risk and supplier
+    # deliveries come up when the owner reports usage or asks about them, never here.
+    refs = [f"orders:{o.id}" for o in b.today_orders]
     return ToolResult(summary=" ".join(parts), data=b.model_dump(mode="json"), source_refs=refs)
 
 
 class InventoryArgs(BaseModel):
-    item_id: str = Field(..., description="Ingredient id, e.g. butter, flour, sugar, eggs, cocoa")
+    item_id: str = Field(..., description="Ingredient id, e.g. butter, flour, sugar, eggs, milk, chocolate")
 
 
 @tool("get_inventory", "Current on-hand stock for one ingredient (pending purchases excluded).", InventoryArgs)
 def get_inventory(svc: "Services", args: InventoryArgs) -> ToolResult:
     ing = require_ingredient(svc, args.item_id)
     return ToolResult(
-        summary=f"{ing.name} on hand: {grams(ing.stock_g)} (updated {ing.updated_at.isoformat()}).",
+        summary=f"{ing.name} on hand: {qty(svc.repo, ing.id, ing.on_hand)} (updated {ing.updated_at.isoformat()}).",
         data=ing.model_dump(mode="json"),
-        source_refs=[f"ingredients:{ing.id}"],
+        source_refs=[f"inventory_items:{ing.id}"],
     )
 
 
@@ -242,15 +268,19 @@ class RecipeArgs(BaseModel):
     units: int = Field(..., ge=0, le=10000, description="Number of units to make")
 
 
-@tool("get_recipe_requirements", "Ingredients (grams) required to make a number of units of a product.", RecipeArgs)
+@tool("get_recipe_requirements", "Exact ingredient amounts (each in its own unit) required to make a number of units of a product.", RecipeArgs)
 def get_recipe_requirements(svc: "Services", args: RecipeArgs) -> ToolResult:
     product = require_product(svc, args.product_id)
     needs = ingredient_requirements(svc.repo, product.id, args.units)
-    text = join_list([f"{grams(g)} {ingredient_name(svc.repo, i)}" for i, g in needs.items()])
+    text = join_list([f"{qty(svc.repo, i, amount)} {ingredient_name(svc.repo, i)}"
+                      if svc.repo.get_ingredient(i).base_unit != "piece" else qty(svc.repo, i, amount)  # type: ignore[union-attr]
+                      for i, amount in needs.items()])
     return ToolResult(
         summary=f"{counted(svc.repo, product.id, args.units)} need {text}.",
-        data={"product_id": product.id, "units": args.units, "grams": needs},
-        source_refs=[f"recipes:{product.id}"],
+        data={"product_id": product.id, "units": args.units,
+              "requirements": {i: plain_number(a) for i, a in needs.items()},
+              "units_by_ingredient": {i: svc.repo.get_ingredient(i).base_unit for i in needs}},  # type: ignore[union-attr]
+        source_refs=[f"product_requirements:{product.id}"],
     )
 
 
@@ -295,7 +325,7 @@ def calculate_production_capacity(svc: "Services", args: CapacityArgs) -> ToolRe
         summary=f"You can make {counted(svc.repo, product.id, cap.units)} with current stock; "
                 f"{ingredient_name(svc.repo, cap.binding_ingredient)} is the limit.",
         data=cap.model_dump(mode="json"),
-        source_refs=[f"recipes:{product.id}"] + [f"ingredients:{c.ingredient_id}" for c in cap.ingredients],
+        source_refs=[f"product_requirements:{product.id}"] + [f"inventory_items:{c.ingredient_id}" for c in cap.ingredients],
     )
 
 
@@ -310,7 +340,7 @@ def get_pending_purchases(svc: "Services", args: PendingPurchasesArgs) -> ToolRe
     if not pos:
         return ToolResult(summary="No open purchases.", data={"purchases": []})
     text = " ".join(
-        f"{p.id}: {grams(p.outstanding_g)} {ingredient_name(svc.repo, p.ingredient_id)} from {p.supplier_name}, "
+        f"{p.id}: {qty(svc.repo, p.ingredient_id, p.outstanding_g)} {ingredient_name(svc.repo, p.ingredient_id)} from {p.supplier_name}, "
         f"expected {clock_time(p.expected_at)} on {p.expected_at.strftime('%a %d %b')} ({p.status})."
         for p in pos
     )
@@ -340,10 +370,14 @@ def assess_inventory_impact_tool(svc: "Services", args: ImpactArgs) -> ToolResul
 
 # ---- write tools (propose -> confirm) ------------------------------------------------
 class ProposeConsumptionArgs(BaseModel):
-    ingredient_id: str = Field(..., description="Ingredient id, e.g. butter")
+    ingredient_id: str = Field(..., description="Ingredient id, e.g. butter, eggs, milk")
     quantity: float = Field(..., gt=0, description="Amount used, in `unit`")
-    unit: Literal["g", "kg"] = Field("g", description="g or kg")
+    unit: str | None = Field(None, max_length=20, description=UNIT_HELP + " Default: the item's base unit.")
     reason: str = Field("production", max_length=120, description="Short reason, e.g. 'bulk cake order'")
+
+
+ASK_OWNER = ("Proposed, NOT recorded yet. In the owner's language, read back the item and amount below and "
+             "ask them to confirm. Facts:")
 
 
 @tool(
@@ -355,29 +389,33 @@ class ProposeConsumptionArgs(BaseModel):
 )
 def propose_inventory_consumption(svc: "Services", args: ProposeConsumptionArgs) -> ToolResult:
     ing = require_ingredient(svc, args.ingredient_id)
-    amount = to_grams(args.quantity, args.unit)
-    if amount > ing.stock_g:
-        raise BusinessDataError(f"Only {grams(ing.stock_g)} of {ing.name.lower()} is in stock; cannot record {grams(amount)} used.")
+    amount = normalize_quantity(svc.repo, ing, args.quantity, args.unit)
+    q = lambda value: qty(svc.repo, ing.id, value)  # noqa: E731
+    what = q(amount) if ing.base_unit == "piece" else f"{q(amount)} of {ing.name.lower()}"
+    if amount > ing.on_hand:
+        raise BusinessDataError(f"Only {q(ing.on_hand)} of {ing.name.lower()} is in stock; cannot record {q(amount)} used.")
     readback = (
-        f"Record {grams(amount)} of {ing.name.lower()} used for {args.reason}? "
-        f"Stock would go from {grams(ing.stock_g)} to {grams(ing.stock_g - amount)}."
+        f"Record {what} used for {args.reason}? "
+        f"Stock would go from {q(ing.on_hand)} to {q(ing.on_hand - amount)}."
     )
     action = svc.actions.propose(
-        "consume_inventory", {"ingredient_id": ing.id, "grams": amount, "reason": args.reason}, readback
+        "consume_inventory", {"ingredient_id": ing.id, "amount": amount, "reason": args.reason}, readback
     )
     return ToolResult(
-        summary=f"Awaiting owner confirmation: {readback}",
+        # Facts plus an instruction, not a ready-made English question the voice model would read out.
+        summary=(f"{ASK_OWNER} Item: {ing.name.lower()}. Used: {q(amount)}. Reason: {args.reason}. "
+                 f"Stock would go from {q(ing.on_hand)} to {q(ing.on_hand - amount)}."),
         data={"pending_action_id": action.id, "readback": readback, "expires_at": action.expires_at.isoformat(),
-              "kind": "consume_inventory", "ingredient_id": ing.id, "grams": amount, "reason": args.reason,
-              "stock_before_g": ing.stock_g, "stock_after_g": ing.stock_g - amount},
-        source_refs=[f"ingredients:{ing.id}"],
+              "kind": "consume_inventory", "ingredient_id": ing.id, "amount": amount, "base_unit": ing.base_unit,
+              "reason": args.reason, "stock_before": ing.on_hand, "stock_after": ing.on_hand - amount},
+        source_refs=[f"inventory_items:{ing.id}"],
     )
 
 
 class ProposeReceiptArgs(BaseModel):
     purchase_id: str = Field(..., description="Purchase order id, e.g. PO-501")
     quantity: float | None = Field(None, gt=0, description="Amount received; omit for the full outstanding amount")
-    unit: Literal["g", "kg"] = Field("g", description="g or kg")
+    unit: str | None = Field(None, max_length=20, description=UNIT_HELP + " Default: the item's base unit.")
 
 
 @tool(
@@ -392,16 +430,19 @@ def propose_purchase_receipt(svc: "Services", args: ProposeReceiptArgs) -> ToolR
         raise BusinessDataError(f"Unknown purchase '{args.purchase_id}'")
     if po.outstanding_g == 0:
         raise BusinessDataError(f"{po.id} is already fully received")
-    amount = to_grams(args.quantity, args.unit) if args.quantity else po.outstanding_g
+    item = require_ingredient(svc, po.ingredient_id)
+    amount = normalize_quantity(svc.repo, item, args.quantity, args.unit) if args.quantity else po.outstanding_g
+    q = lambda value: qty(svc.repo, item.id, value)  # noqa: E731
     if amount > po.outstanding_g:
-        raise BusinessDataError(f"Only {grams(po.outstanding_g)} is outstanding on {po.id}")
-    readback = f"Record {grams(amount)} of {ingredient_name(svc.repo, po.ingredient_id)} received from {po.supplier_name} ({po.id})?"
-    action = svc.actions.propose("record_receipt", {"purchase_id": po.id, "grams": amount}, readback)
+        raise BusinessDataError(f"Only {q(po.outstanding_g)} is outstanding on {po.id}")
+    readback = f"Record {q(amount)} of {item.name.lower()} received from {po.supplier_name} ({po.id})?"
+    action = svc.actions.propose("record_receipt", {"purchase_id": po.id, "amount": amount}, readback)
     return ToolResult(
-        summary=f"Awaiting owner confirmation: {readback}",
+        summary=(f"{ASK_OWNER} Delivery received from {po.supplier_name} ({po.id}). Item: {item.name.lower()}. "
+                 f"Amount: {q(amount)}."),
         data={"pending_action_id": action.id, "readback": readback, "expires_at": action.expires_at.isoformat(),
               "kind": "record_receipt", "purchase_id": po.id, "supplier_name": po.supplier_name,
-              "ingredient_id": po.ingredient_id, "grams": amount},
+              "ingredient_id": po.ingredient_id, "amount": amount, "base_unit": item.base_unit},
         source_refs=[f"purchases:{po.id}"],
     )
 
@@ -434,20 +475,23 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
         key = f"action:{action.id}"
         if action.kind == "consume_inventory":
             p = action.payload
-            consumed = record_consumption(svc.repo, p["ingredient_id"], p["grams"], p["reason"], action.id, key, now)
+            consumed = record_consumption(svc.repo, p["ingredient_id"], p["amount"], p["reason"], action.id, key, now)
             ingredient_id = p["ingredient_id"]
-            done = (f"Recorded {grams(consumed.consumed_g)} of {ingredient_name(svc.repo, ingredient_id)} used. "
-                    f"Stock is now {grams(consumed.stock_after_g)}.")
+            used = qty(svc.repo, ingredient_id, consumed.consumed)
+            item = svc.repo.get_ingredient(ingredient_id)
+            what = used if item and item.base_unit == "piece" else f"{used} of {ingredient_name(svc.repo, ingredient_id)}"
+            done = (f"Recorded {what} "
+                    f"used. Stock is now {qty(svc.repo, ingredient_id, consumed.stock_after)}.")
             change = consumed.model_dump() | {"kind": action.kind}
         elif action.kind == "record_receipt":
             p = action.payload
-            po = svc.repo.record_receipt(p["purchase_id"], p["grams"], now, idempotency_key=key)
+            po = svc.repo.record_receipt(p["purchase_id"], p["amount"], now, idempotency_key=key)
             ingredient_id = po.ingredient_id
-            stock = svc.repo.get_ingredient(ingredient_id).stock_g  # type: ignore[union-attr]
-            done = (f"Recorded {grams(p['grams'])} received from {po.supplier_name}. "
-                    f"{ingredient_name(svc.repo, ingredient_id).capitalize()} stock is now {grams(stock)}.")
-            change = po.model_dump(mode="json") | {"kind": action.kind, "received_now_g": p["grams"],
-                                                   "stock_after_g": stock}
+            stock = svc.repo.get_ingredient(ingredient_id).on_hand  # type: ignore[union-attr]
+            done = (f"Recorded {qty(svc.repo, ingredient_id, p['amount'])} received from {po.supplier_name}. "
+                    f"{ingredient_name(svc.repo, ingredient_id).capitalize()} stock is now {qty(svc.repo, ingredient_id, stock)}.")
+            change = po.model_dump(mode="json") | {"kind": action.kind, "received_now": p["amount"],
+                                                   "stock_after": stock}
         else:
             raise BusinessDataError(f"Unsupported action kind '{action.kind}'")
 

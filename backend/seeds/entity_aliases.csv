@@ -1,0 +1,21 @@
+entity_type,alias,entity_id
+item,makhan,butter
+item,makkhan,butter
+item,venna,butter
+item,maida,flour
+item,cheeni,sugar
+item,chini,sugar
+item,egg,eggs
+item,anda,eggs
+item,ande,eggs
+item,guddu,eggs
+item,doodh,milk
+item,paalu,milk
+item,cocoa,chocolate
+product,cupcakes,cupcake
+product,cake,cake_1kg
+product,chocolate cake,cake_1kg
+product,cookies,cookie
+supplier,lakshmi,lakshmi_dairy
+supplier,city dairy,city_dairy
+supplier,annapurna,annapurna_mills

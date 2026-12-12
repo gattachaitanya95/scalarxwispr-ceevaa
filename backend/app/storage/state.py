@@ -19,25 +19,48 @@ def real_now() -> datetime:
 
 
 class DemoClock:
-    """Business time = real IST time + a developer offset.
+    """Business time, which every business rule uses. Never goes backwards (except on reset).
 
-    The demo runs on today's real date; the offset only exists so a presenter can
-    jump ahead (e.g. past a supplier deadline) without waiting. It never goes backwards.
-    `now_fn` is injectable so tests can pin "today".
+    Simulated mode (`start_at` given, the default in the app): business time starts at `start_at`
+    (Tue 8 Dec 2026 08:00 IST) when the demo is reset and ticks with real time from there.
+    Real mode (`start_at` None): business time is real IST time.
+    In both modes a developer offset lets a presenter jump ahead (e.g. past a supplier deadline).
+    `now_fn` is real wall-clock time and is injectable so tests can pin it; conversation timestamps
+    use it directly, so a time jump never splits a conversation.
     """
 
     KEY = "clock_offset_seconds"
+    ANCHOR_KEY = "clock_sim_anchor"  # real time at which simulated time equalled start_at
 
-    def __init__(self, db: Database, now_fn: Callable[[], datetime] = real_now):
+    def __init__(self, db: Database, now_fn: Callable[[], datetime] = real_now, start_at: datetime | None = None):
         self.db = db
         self.now_fn = now_fn
+        self.start_at = start_at.astimezone(IST) if start_at else None
+
+    @property
+    def simulated(self) -> bool:
+        return self.start_at is not None
 
     def offset(self) -> timedelta:
         row = self.db.one("SELECT value FROM meta WHERE key = ?", (self.KEY,))
         return timedelta(seconds=float(row["value"])) if row else timedelta(0)
 
+    def _anchor(self) -> datetime:
+        row = self.db.one("SELECT value FROM meta WHERE key = ?", (self.ANCHOR_KEY,))
+        if row:
+            return datetime.fromisoformat(row["value"])
+        anchor = self.now_fn()
+        self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (self.ANCHOR_KEY, anchor.isoformat()))
+        return anchor
+
+    def base_now(self) -> datetime:
+        """Business time before any developer jump."""
+        if self.start_at is None:
+            return self.now_fn()
+        return self.start_at + (self.now_fn() - self._anchor())
+
     def now(self) -> datetime:
-        return (self.now_fn() + self.offset()).astimezone(IST).replace(microsecond=0)
+        return (self.base_now() + self.offset()).astimezone(IST).replace(microsecond=0)
 
     def today(self):
         return self.now().date()
@@ -63,7 +86,13 @@ class DemoClock:
         return self.set(self.now() + timedelta(minutes=minutes))
 
     def reset(self) -> None:
-        self.db.execute("DELETE FROM meta WHERE key = ?", (self.KEY,))
+        """Back to the start: no jump, and simulated time restarts at `start_at`."""
+        self.db.execute("DELETE FROM meta WHERE key IN (?, ?)", (self.KEY, self.ANCHOR_KEY))
+
+    def label(self) -> str:
+        now = self.now()
+        prefix = "Simulated" if self.simulated else ("Jumped ahead" if self.offset().total_seconds() > 0 else "Today")
+        return f"{prefix} · {now.strftime('%a')} {now.day} {now.strftime('%b %Y')}"
 
 
 # ---- commitments ------------------------------------------------------------------

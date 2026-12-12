@@ -45,16 +45,18 @@ class Services:
         return self.conversations.create(self.clock.now_fn()), True
 
     def reset_demo(self) -> None:
-        """Restore seed data for today's real date and clear assistant state (sandbox reset)."""
+        """Restore the seed fixture at the clock's start and clear assistant state (sandbox reset)."""
         self.clock.reset()
-        load_seed(self.db, self.clock.now_fn())
+        load_seed(self.db, self.clock.now())
         with self.db.transaction() as conn:
             for table in ASSISTANT_TABLES:
                 conn.execute(f"DELETE FROM {table}")
 
     def ensure_current_day(self) -> bool:
-        """A new real day means a fresh demo: re-anchor the data on today. Returns True if it reset."""
-        if anchor_date(self.db) == self.clock.real_today():
+        """Real-date mode only: a new real day means a fresh demo. Returns True if it reset.
+
+        The simulated clock keeps its own day, so a demo never resets by itself."""
+        if self.clock.simulated or anchor_date(self.db) == self.clock.real_today():
             return False
         self.reset_demo()
         return True
@@ -73,14 +75,17 @@ def build_services(
     database_path: str,
     provider: str = "local",
     now_fn: Callable[[], datetime] = real_now,
+    clock_start: datetime | None = None,
     **action_kwargs,
 ) -> Services:
+    """`clock_start` set = simulated business clock starting there; None = real date."""
     db = Database(database_path)
-    ensure_seeded(db, now_fn)
+    clock = DemoClock(db, now_fn, clock_start)
+    ensure_seeded(db, clock.now)
     return Services(
         db=db,
         repo=make_repo(db, provider),
-        clock=DemoClock(db, now_fn),
+        clock=clock,
         actions=PendingActions(db, **action_kwargs),
         commitments=Commitments(db),
         alerts=Alerts(db),
@@ -95,7 +100,8 @@ _services: Services | None = None
 def get_services() -> Services:
     global _services
     if _services is None:
-        _services = build_services(settings.database_path, settings.business_data_provider)
+        start = datetime.fromisoformat(settings.demo_start_at) if settings.simulated_clock else None
+        _services = build_services(settings.database_path, settings.business_data_provider, clock_start=start)
     _services.ensure_current_day()
     return _services
 

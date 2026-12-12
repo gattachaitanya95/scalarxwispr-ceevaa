@@ -26,7 +26,14 @@ class Settings:
     gemini_text_model: str = field(default_factory=lambda: _env("GEMINI_TEXT_MODEL", "gemini-3.5-flash-lite"))
     google_sheet_id: str = field(default_factory=lambda: _env("GOOGLE_SHEET_ID"))
     google_credentials_file: str = field(default_factory=lambda: _env("GOOGLE_CREDENTIALS_FILE"))
+    # simulated (default): business time starts at DEMO_START_AT and ticks from there; real: today's real date.
+    demo_clock_mode: str = field(default_factory=lambda: _env("DEMO_CLOCK_MODE", "simulated").lower())
+    demo_start_at: str = field(default_factory=lambda: _env("DEMO_START_AT", "2026-12-08T08:00:00+05:30"))
     session_secret: str = field(default_factory=lambda: _env("SESSION_SECRET") or secrets.token_hex(32))
+
+    @property
+    def simulated_clock(self) -> bool:
+        return self.demo_clock_mode != "real"
 
     @property
     def voice_configured(self) -> bool:

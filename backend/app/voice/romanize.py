@@ -22,6 +22,16 @@ INSTRUCTION = (
     "keep numbers as digits. An English word written in another script (e.g. ショート) is written as the "
     "English word (short). Do not translate, do not add anything. Output only the text."
 )
+# The owner speaks Indian languages or English, so an owner caption in another script (field bug: "haan"
+# transcribed as Chinese "好") is a mishearing. Rewrite it as what was most likely said, using Ceevaa's
+# previous line as context. Captions are cosmetic: Gemini already understood the audio.
+MISHEARD = (
+    "An Indian bakery owner speaking Hindi, Telugu, Tamil or English answered the assistant, but speech "
+    "recognition wrote the answer in the wrong script. Write what the owner most likely said, in Roman "
+    "letters the way Indians type on WhatsApp (for example haan, nahi, avunu, theek hai, yes). Match the "
+    "caption's own sound and meaning, word for word: never add words, numbers or details that are not in "
+    "the caption, and keep it as short as the caption. Output only the owner's words."
+)
 TIMEOUT_SECONDS = 12  # off the voice path; owner and Ceevaa captions convert in parallel
 
 
@@ -40,17 +50,22 @@ class Romanizer:
         self.client = genai.Client(api_key=api_key)
         self.model = model
 
-    async def __call__(self, text: str, any_script: bool = False) -> str:
+    async def __call__(self, text: str, any_script: bool = False, context: str | None = None) -> str:
+        """context: Ceevaa's previous line, given for owner captions; it enables the misheard-script path."""
         if not needs_romanizing(text, any_script):
             return text
         from google.genai import types
+
+        instruction, contents = INSTRUCTION, text
+        if context is not None and not INDIC.search(text):
+            instruction, contents = MISHEARD, f"Assistant said: {context}\nOwner (wrong script): {text}"
 
         try:
             response = await asyncio.wait_for(
                 self.client.aio.models.generate_content(
                     model=self.model,
-                    contents=text,
-                    config=types.GenerateContentConfig(system_instruction=INSTRUCTION, temperature=0),
+                    contents=contents,
+                    config=types.GenerateContentConfig(system_instruction=instruction, temperature=0),
                 ),
                 timeout=TIMEOUT_SECONDS,
             )

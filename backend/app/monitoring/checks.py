@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from ..agent import hinglish
 from ..agent.speech import to_speech
-from ..agent.format import clock_time, grams, ingredient_name, product_name
+from ..agent.format import clock_time, ingredient_name, product_name, qty
 from ..business_data.base import BusinessDataError
 from ..business_data.models import Purchase
 from ..domain.impact import assess_inventory_impact
@@ -99,12 +99,13 @@ def _missed_delivery_alert(svc: "Services", commitment: Commitment, purchase: Pu
     worst = max(assessment.products, key=lambda p: (not p.booked_covered, p.gap_now), default=None)
 
     item = ingredient_name(repo, purchase.ingredient_id)
+    q = lambda value: qty(repo, purchase.ingredient_id, value)  # noqa: E731
     partial = (
-        f" (only {grams(purchase.received_g)} of {grams(purchase.ordered_g)} recorded)"
+        f" (only {q(purchase.received_g)} of {q(purchase.ordered_g)} recorded)"
         if purchase.received_g else ""
     )
     parts = [
-        f"The {grams(purchase.outstanding_g)} {item} delivery from {purchase.supplier_name} "
+        f"The {q(purchase.outstanding_g)} {item} delivery from {purchase.supplier_name} "
         f"({purchase.id}, due {clock_time(commitment.deadline.astimezone(IST))}) is still unconfirmed{partial}."
     ]
     if worst is not None:
@@ -145,7 +146,7 @@ def _missed_delivery_alert(svc: "Services", commitment: Commitment, purchase: Pu
             "deadline": commitment.deadline.isoformat(),
             "impact": worst.model_dump(mode="json") if worst else None,
             "source_refs": [f"purchases:{purchase.id}", f"commitments:{commitment.id}",
-                            f"ingredients:{purchase.ingredient_id}"],
+                            f"inventory_items:{purchase.ingredient_id}"],
         },
         at=as_of,
     )

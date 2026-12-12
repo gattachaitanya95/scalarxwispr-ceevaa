@@ -3,9 +3,9 @@
 > Talk to your business in your own language. Ceevaa reads your real records, confirms before it changes anything,
 > works out the knock-on effects nobody asked about, and keeps an eye on supplier promises.
 
-Demo business: **Sweet Crumbs Bakery, Hyderabad** (fictional). The demo runs on **today's real date (India time)**:
-today's orders, tomorrow's bookings and the last 8 same-weekday sales are generated relative to today, and a new day
-starts a fresh demo.
+Demo business: **Sweet Crumbs Bakery, Hyderabad** (fictional). The demo runs on a clearly labelled **simulated
+clock: Tuesday 8 December 2026, from 08:00 IST** (so tomorrow is a Wednesday and the 8-Wednesday comparison is
+exact). Reset returns to 08:00 on that day. Set `DEMO_CLOCK_MODE=real` to run on today's real date instead.
 
 ## Quick start
 

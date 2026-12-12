@@ -1,8 +1,9 @@
 """Quantities as people say them (and as browser speech recognition writes them).
 
 "1.2 kg", "1.2 kilo", "1 point 2 kg", "one point two kilo", "dedh kilo", "sawa do kilo",
-"do sau gram", "aadha kilo", "half kg" -> (value, "kg" | "g"). Returns None without a unit:
-"ek cake" is not a quantity of butter.
+"do sau gram", "aadha kilo", "half kg" -> (value, "kg" | "g"); also "500 ml", "2 litre",
+"100 eggs" / "100 ande" (pieces) and pack words like "3 trays" (converted later, only if the
+owner has configured the pack size). Returns None without a unit: "ek cake" is not a quantity of butter.
 """
 from __future__ import annotations
 
@@ -11,6 +12,10 @@ import re
 UNITS = {
     "kg": "kg", "kgs": "kg", "kilo": "kg", "kilos": "kg", "kilogram": "kg", "kilograms": "kg",
     "g": "g", "gm": "g", "gms": "g", "gram": "g", "grams": "g", "gramme": "g",
+    "ml": "ml", "l": "l", "litre": "l", "litres": "l", "liter": "l", "liters": "l", "ltr": "l",
+    "piece": "piece", "pieces": "piece", "pcs": "piece", "pc": "piece",
+    "egg": "piece", "eggs": "piece", "anda": "piece", "ande": "piece", "andey": "piece",
+    "tray": "tray", "trays": "tray", "packet": "packet", "packets": "packet", "pack": "pack", "packs": "pack",
 }
 NUMBER_WORDS = {
     # English
@@ -76,7 +81,7 @@ def _join_points(tokens: list[str]) -> list[str]:
 
 
 def parse_quantity(text: str) -> tuple[float, str] | None:
-    """First '<number> <unit>' in the text, as (value, 'kg'|'g'); None if there isn't one."""
+    """First '<number> <unit>' in the text, as (value, unit); None if there isn't one."""
     tokens = _join_points(_numbers_to_digits(_TOKEN.findall(text.lower())))
     for i in range(len(tokens) - 1):
         if _is_number(tokens[i]) and tokens[i + 1] in UNITS:

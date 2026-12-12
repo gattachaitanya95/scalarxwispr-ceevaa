@@ -24,7 +24,7 @@ def chat(client, new=False, **body):
 
 def butter(client):
     inv = client.get("/api/demo/state").json()["inventory"]
-    return next(i for i in inv if i["id"] == "butter")["stock_g"]
+    return next(i for i in inv if i["id"] == "butter")["on_hand"]
 
 
 def test_keyless_capabilities_and_voice_endpoints(client, monkeypatch):
@@ -43,7 +43,7 @@ def test_keyless_capabilities_and_voice_endpoints(client, monkeypatch):
 
 def test_state_shape(client):
     state = client.get("/api/demo/state").json()
-    assert state["clock"]["now"].startswith("2026-12-01T08:00")
+    assert state["clock"]["now"].startswith("2026-12-08T08:00")
     assert len(state["orders_today"]) == 3
     assert sum(o["quantity"] for o in state["orders_tomorrow"]) == 24
 
@@ -52,9 +52,10 @@ def test_full_guided_story(client):
     # Scene 1
     brief = chat(client, intent="briefing")
     assert brief["language"] == "hi-en"
-    assert "Aaj 3 confirmed orders hain" in brief["reply"]
+    assert "Aaj 3 orders hain: 2 complete aur 1 pickup ke liye ready" in brief["reply"]
+    assert "Stock:" not in brief["reply"] and "flour" not in brief["reply"]  # orders only, stock when at risk
     assert "Kal ke liye 24 cupcakes booked hain" in brief["reply"]
-    assert "koi shortage nahi" in brief["reply"]
+    assert "shortage" not in brief["reply"] and "Lakshmi" not in brief["reply"]  # customer orders only
     assert brief["source_refs"]
 
     # Scene 2: propose, nothing changes, confirm
@@ -66,7 +67,7 @@ def test_full_guided_story(client):
     # booked / typical / can make now, in one sentence
     assert "Kal ke 24 booked cupcakes ho jayenge, par normal Wednesday ko 90 bikte hain aur abhi 60 hi ban sakte hain" in done["reply"]
     assert "lagbhag 30 cupcakes kam pad sakte hain" in done["reply"]
-    assert len(done["reply"]) < 300, done["reply"]  # concise
+    assert len(done["reply"]) < 320, done["reply"]  # concise, even with the shortfall line
     assert "capacity 110 ho jayegi" in done["reply"]
 
     # Scene 3
@@ -80,7 +81,7 @@ def test_full_guided_story(client):
     watch = chat(client, intent="track_supplier", args={"deadline": "18:00"})
     assert "monitor ho rahi hai" in watch["reply"] and "6:00 PM" in watch["reply"]
     moved = client.post("/api/demo/clock", json={"advance_minutes": 610}).json()
-    assert moved["now"].startswith("2026-12-01T18:10")
+    assert moved["now"].startswith("2026-12-08T18:10")
     assert len(moved["check"]["alerts"]) == 1
     state = client.get("/api/demo/state").json()
     assert state["unread_alerts"] == 1
@@ -91,7 +92,7 @@ def test_full_guided_story(client):
     client.post("/api/demo/reset")
     state = client.get("/api/demo/state").json()
     assert butter(client) == 2400 and state["alerts"] == [] and state["commitments"] == []
-    assert state["clock"]["now"].startswith("2026-12-01T08:00")
+    assert state["clock"]["now"].startswith("2026-12-08T08:00")
 
 
 def test_free_text_hinglish(client):
@@ -127,7 +128,7 @@ def test_rest_propose_confirm_endpoints(client):
 
 
 def test_clock_cannot_go_backwards(client):
-    assert client.post("/api/demo/clock", json={"set_to": "2026-12-01T07:00:00+05:30"}).status_code == 422
+    assert client.post("/api/demo/clock", json={"set_to": "2026-12-08T07:00:00+05:30"}).status_code == 422
 
 
 def test_events_socket_receives_alert(client):
@@ -157,7 +158,7 @@ def test_small_cake_usage_gives_no_wednesday_shortage(client):
     assert explain["reply"].startswith("Kal butter ka koi risk nahi")
     assert "Sahi baat hai" not in explain["reply"]
     impact = next(c for c in explain["tool_calls"] if c["name"] == "assess_inventory_impact")
-    assert "not needed to cover typical demand" in impact["summary"]  # English fact text for the AI model
+    assert "Every ingredient covers the demand for tomorrow." in impact["summary"]  # English fact text for the AI model
 
 
 def test_bookings_at_risk_2kg(client):
@@ -176,7 +177,7 @@ def test_bookings_at_risk_2kg(client):
     assert "zaroorat na pade" not in explain
 
     brief = chat(client, intent="briefing")["reply"]
-    assert "Zaroori: kal ke 24 booked cupcakes mein se abhi sirf 20 ban paayenge (4 kam), butter ki wajah se." in brief
+    assert brief.startswith("Aaj 3 orders hain") and "Zaroori" not in brief  # risk was flagged at usage, not here
 
     chat(client, intent="track_supplier", args={"deadline": "18:00"})
     alert = client.post("/api/demo/clock", json={"advance_minutes": 610}).json()["check"]["alerts"][0]
@@ -233,3 +234,26 @@ def test_not_arrived_is_never_recorded(client):
         assert detect(text)[0] != "record_receipt", text
     for text in ("Han AA Gaya.", "Yes, the delivery arrived", "Delivery aa gayi", "Haan, maal pahunch gaya"):
         assert detect(text)[0] == "record_receipt", text
+
+
+def test_only_short_ingredients_are_flagged_in_the_no_key_reply(client):
+    chat(client, intent="record_consumption", args={"quantity": 1.2, "unit": "kg"})
+    chat(client, message="haan")
+    chat(client, message="90 ande use hue")
+    reply = chat(client, message="haan")["reply"]
+    assert "ab eggs stock 50 eggs hai" in reply
+    assert "Kami: butter 600 g, baaki sab kaafi." in reply
+    assert "reorder" not in reply
+    assert "Lakshmi Dairy ka 1 kg butter (aaj 6:00 PM tak) aa gaya toh capacity 100 ho jayegi, gap khatam." in reply
+
+
+def test_todays_shortfall_is_urgent_in_the_no_key_reply(client, svc):
+    from app.agent.speech import to_speech  # noqa: F401  (speech coverage checked below)
+    from .test_speech import leftover_roman
+    today = svc.clock.today().isoformat()
+    svc.db.execute("INSERT INTO orders (id, customer, product_id, quantity, order_date, fulfilment_date, channel, status) "
+                   "VALUES ('ORD-T1', 'Walk-in party', 'cupcake', 50, ?, ?, 'phone', 'confirmed')", (today, today))
+    chat(client, intent="record_consumption", args={"quantity": 2.2, "unit": "kg"})
+    reply = chat(client, message="haan")["reply"]
+    assert reply.startswith("Ho gaya, ab butter stock 200 g hai. Zaroori: aaj ke orders ke liye butter 800 g kam hai.")
+    assert leftover_roman(reply) == [], reply

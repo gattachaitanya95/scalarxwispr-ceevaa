@@ -5,6 +5,14 @@ export function grams(value: number): string {
   return `${value} g`;
 }
 
+/** An amount in an item's base unit: 2400 g -> "2.4 kg", 8000 ml -> "8 L", 140 eggs -> "140 eggs". */
+export function quantity(value: number, baseUnit: "g" | "ml" | "piece", itemName = "pieces"): string {
+  if (baseUnit === "g") return grams(value);
+  if (baseUnit === "ml") return Math.abs(value) >= 1000 ? `${parseFloat((value / 1000).toFixed(2))} L` : `${value} ml`;
+  const noun = itemName.toLowerCase().replace(/\s*\(.*\)/, "");
+  return `${value} ${Math.abs(value) === 1 ? noun.replace(/s$/, "") : noun}`;
+}
+
 /** Demo times are IST wall-clock values; show them as written, independent of the viewer's zone. */
 function parts(iso: string) {
   const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
@@ -38,7 +46,9 @@ export function plural(n: number, word: string): string {
 
 const SOURCE_LABELS: Record<string, string> = {
   ingredients: "Inventory",
+  inventory_items: "Inventory",
   recipes: "Recipe",
+  product_requirements: "Recipe",
   sales_history: "Sales history",
   orders: "Orders",
   purchases: "Purchase order",

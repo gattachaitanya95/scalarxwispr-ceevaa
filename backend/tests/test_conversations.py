@@ -24,7 +24,7 @@ def post(client, conversation_id=None, **body):
 
 
 def butter(client):
-    return next(i for i in client.get("/api/demo/state").json()["inventory"] if i["id"] == "butter")["stock_g"]
+    return next(i for i in client.get("/api/demo/state").json()["inventory"] if i["id"] == "butter")["on_hand"]
 
 
 def test_conversation_created_on_first_message_with_title(client):

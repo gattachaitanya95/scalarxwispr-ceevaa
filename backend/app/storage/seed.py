@@ -1,7 +1,9 @@
-"""Load the checked-in CSV snapshot (same logical tabs as the Google Sheet) into SQLite.
+"""Load the checked-in CSV fixture (canonical business entities) into SQLite.
 
-Dates in the CSVs are relative (days from today, days before tomorrow, time of day),
-so the demo always runs on the real current date. They are made absolute at seeding time.
+The fixture is dated: it describes Sweet Crumbs Bakery on its fixture day, Tuesday 8 December 2026
+(`settings.csv: fixture_today`). With the simulated demo clock (the default) "today" IS that day, so
+every date is stored exactly as written. In real-date mode every date shifts by the same number of
+days so the fixture's Tuesday lands on the real today (weekday comparisons are then approximate).
 """
 from __future__ import annotations
 
@@ -17,13 +19,24 @@ SEED_DIR = Path(__file__).resolve().parents[2] / "seeds"
 ANCHOR_KEY = "anchor_date"
 
 # A pending delivery due today keeps its promised time unless the demo starts late;
-# then it is due 2 hours from now, so the monitoring story still works.
+# then it is due 2 hours from now, so the monitoring story still works (real-date mode only).
 LATE_START = time(16, 0)
+
+# Insert order respects foreign keys (parents first).
+LOAD_ORDER = (
+    "settings", "products", "inventory_items", "product_requirements", "item_packs", "entity_aliases",
+    "customers", "suppliers", "supplier_items", "orders", "purchases", "sales_history",
+)
 
 
 def read_rows(filename: str, seed_dir: Path = SEED_DIR) -> list[dict]:
     with open(seed_dir / filename, newline="", encoding="utf-8") as fh:
         return list(csv.DictReader(fh))
+
+
+def fixture_today(seed_dir: Path = SEED_DIR) -> date:
+    settings = {r["key"]: r["value"] for r in read_rows("settings.csv", seed_dir)}
+    return date.fromisoformat(settings["fixture_today"])
 
 
 def _at(day: date, hhmm: str) -> datetime:
@@ -47,51 +60,73 @@ def due_time_for(now: datetime, day: date, hhmm: str, pending: bool) -> datetime
     return due
 
 
-def build_rows(now: datetime, seed_dir: Path = SEED_DIR) -> dict[str, list[dict]]:
-    """Materialise every seed table for the given 'now' (IST)."""
-    today = now.astimezone(IST).date()
-    tomorrow = today + timedelta(days=1)
-    tables: dict[str, list[dict]] = {}
+def _blank_to_none(value: str) -> str | None:
+    return value.strip() or None
 
-    tables["products"] = [{**r, "active": int(r["active"])} for r in read_rows("products.csv", seed_dir)]
-    tables["ingredients"] = [
-        {"id": r["id"], "name": r["name"], "stock_g": int(r["stock_g"]),
-         "reorder_level_g": int(r["reorder_level_g"]), "updated_at": _at(today, r["updated_time"]).isoformat()}
-        for r in read_rows("ingredients.csv", seed_dir)
+
+def build_rows(now: datetime, seed_dir: Path = SEED_DIR) -> dict[str, list[dict]]:
+    """Materialise every seed table for the given business 'now' (IST)."""
+    today = now.astimezone(IST).date()
+    shift = today - fixture_today(seed_dir)
+
+    def day(value: str) -> date:
+        return date.fromisoformat(value) + shift
+
+    t: dict[str, list[dict]] = {}
+    t["settings"] = read_rows("settings.csv", seed_dir)
+    t["products"] = [
+        {"id": r["id"], "name": r["name"], "unit": r["unit"], "price": _blank_to_none(r["price"]),
+         "active": int(r["active"])}
+        for r in read_rows("products.csv", seed_dir)
     ]
-    tables["recipes"] = [{**r, "grams_per_unit": int(r["grams_per_unit"])} for r in read_rows("recipes.csv", seed_dir)]
-    tables["orders"] = [
-        {"id": r["id"], "customer": r["customer"], "product_id": r["product_id"], "quantity": int(r["quantity"]),
-         "order_date": (today + timedelta(days=int(r["order_offset_days"]))).isoformat(),
-         "fulfilment_date": (today + timedelta(days=int(r["fulfilment_offset_days"]))).isoformat(),
-         "channel": r["channel"], "status": r["status"]}
+    t["inventory_items"] = [
+        {"id": r["id"], "name": r["name"], "dimension": r["dimension"], "base_unit": r["base_unit"],
+         "on_hand": int(r["on_hand"]), "reorder_level": int(r["reorder_level"]),
+         "updated_at": _at(today, r["updated_time"]).isoformat()}
+        for r in read_rows("inventory_items.csv", seed_dir)
+    ]
+    t["product_requirements"] = read_rows("product_requirements.csv", seed_dir)
+    t["item_packs"] = [{**r, "pack_size": int(r["pack_size"])} for r in read_rows("item_packs.csv", seed_dir)]
+    t["entity_aliases"] = [{**r, "alias": r["alias"].lower()} for r in read_rows("entity_aliases.csv", seed_dir)]
+    t["customers"] = [{k: _blank_to_none(v) if k != "id" else v for k, v in r.items()}
+                      for r in read_rows("customers.csv", seed_dir)]
+    t["suppliers"] = [{k: _blank_to_none(v) if k != "id" else v for k, v in r.items()}
+                      for r in read_rows("suppliers.csv", seed_dir)]
+    t["supplier_items"] = [
+        {**r, "pack_size": int(r["pack_size"]), "price_per_pack": _blank_to_none(r["price_per_pack"])}
+        for r in read_rows("supplier_items.csv", seed_dir)
+    ]
+    t["orders"] = [
+        {**r, "quantity": int(r["quantity"]), "order_date": day(r["order_date"]).isoformat(),
+         "fulfilment_date": day(r["fulfilment_date"]).isoformat()}
         for r in read_rows("orders.csv", seed_dir)
     ]
-    tables["purchases"] = [
+    t["purchases"] = [
         {"id": r["id"], "supplier_id": r["supplier_id"], "supplier_name": r["supplier_name"],
          "ingredient_id": r["ingredient_id"], "ordered_g": int(r["ordered_g"]), "received_g": int(r["received_g"]),
-         "expected_at": due_time_for(now, today + timedelta(days=int(r["due_offset_days"])), r["due_time"],
+         "expected_at": due_time_for(now, day(r["expected_date"]), r["expected_time"],
                                      r["status"] in ("pending", "partial")).isoformat(),
          "status": r["status"]}
         for r in read_rows("purchases.csv", seed_dir)
     ]
-    tables["sales_history"] = [
-        {"date": (tomorrow - timedelta(days=int(r["days_before_tomorrow"]))).isoformat(),
-         "product_id": r["product_id"], "quantity": int(r["quantity"])}
+    t["sales_history"] = [
+        {"date": day(r["date"]).isoformat(), "product_id": r["product_id"], "quantity": int(r["quantity"])}
         for r in read_rows("sales_history.csv", seed_dir)
     ]
-    return tables
+    return t
 
 
 def load_seed(db: Database, now: datetime | None = None, seed_dir: Path = SEED_DIR) -> None:
-    """Replace all business data with the CSV snapshot anchored on `now` (idempotent)."""
+    """Replace all business data with the CSV fixture anchored on business `now` (idempotent)."""
     now = now or real_now()
     tables = build_rows(now, seed_dir)
     with db.transaction() as conn:
         for table in BUSINESS_TABLES:
             conn.execute(f"DELETE FROM {table}")
-        for table in ("products", "ingredients", "recipes", "orders", "purchases", "sales_history"):
+        for table in LOAD_ORDER:
             rows = tables[table]
+            if not rows:
+                continue
             columns = list(rows[0].keys())
             conn.executemany(
                 f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join(':' + c for c in columns)})", rows
@@ -114,4 +149,3 @@ def ensure_seeded(db: Database, now_fn: Callable[[], datetime] = real_now) -> bo
         return False
     load_seed(db, now_fn())
     return True
-

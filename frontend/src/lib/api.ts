@@ -2,11 +2,16 @@
 
 export type Severity = "critical" | "warning" | "info";
 
+export type BaseUnit = "g" | "ml" | "piece";
+
+/** An inventory item; quantities are integers in its base unit (g, ml or piece). */
 export interface Ingredient {
   id: string;
   name: string;
-  stock_g: number;
-  reorder_level_g: number;
+  dimension: "mass" | "volume" | "count";
+  base_unit: BaseUnit;
+  on_hand: number;
+  reorder_level: number;
   updated_at: string;
 }
 
@@ -30,7 +35,7 @@ export interface Purchase {
   id: string;
   supplier_name: string;
   ingredient_id: string;
-  ordered_g: number;
+  ordered_g: number; // in the item's base unit
   received_g: number;
   outstanding_g: number;
   expected_at: string;
@@ -59,10 +64,10 @@ export interface Alert {
 export interface Movement {
   id: number;
   ingredient_id: string;
-  delta_g: number;
+  delta: number; // signed, in the item's base unit
   reason: string;
   created_at: string;
-  stock_after_g: number;
+  stock_after: number;
 }
 
 export interface Outlook {
@@ -98,7 +103,7 @@ export interface Capabilities {
 
 export interface DemoState {
   business: { name: string; city: string };
-  clock: { now: string; today: string; simulated: boolean };
+  clock: { now: string; today: string; simulated: boolean; mode: "simulated" | "real"; jumped: boolean; label: string };
   capabilities: Capabilities;
   products: Product[];
   inventory: Ingredient[];

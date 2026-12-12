@@ -1,4 +1,4 @@
-"""The demo runs on the real current date: relative seed data, late-start delivery rule, new-day reset."""
+"""Real-date mode (DEMO_CLOCK_MODE=real): the dated fixture shifts onto today, late-start rule, new-day reset."""
 from datetime import date, datetime, timedelta
 
 from fastapi.testclient import TestClient
@@ -20,7 +20,7 @@ def test_seed_anchors_on_any_date_and_keeps_the_story():
     svc = services_at(friday)
     tomorrow = date(2027, 3, 13)
     assert svc.clock.today() == friday.date()
-    assert len(svc.repo.list_orders(friday.date(), "confirmed")) == 3
+    assert len(svc.repo.list_orders(friday.date())) == 3
     assert sum(o.quantity for o in svc.repo.list_orders(tomorrow, "confirmed")) == 24
     cupcake = next(p for p in assess_inventory_impact(svc.repo, "butter", tomorrow).products if p.product_id == "cupcake")
     assert cupcake.baseline.weekday == "Saturday"
@@ -59,13 +59,13 @@ def test_new_real_day_resets_the_demo():
     assert not svc.ensure_current_day()
     current["now"] = datetime(2027, 3, 13, 8, 0, tzinfo=IST)
     assert svc.ensure_current_day()
-    assert svc.repo.get_ingredient("butter").stock_g == 2400
-    assert len(svc.repo.list_orders(date(2027, 3, 13), "confirmed")) == 3
+    assert svc.repo.get_ingredient("butter").on_hand == 2400
+    assert len(svc.repo.list_orders(date(2027, 3, 13))) == 3
 
 
 def test_jump_past_deadline_endpoint(svc):
     with TestClient(app) as client:
         client.post("/api/chat", json={"intent": "track_supplier"})  # no deadline: PO's promised time
         moved = client.post("/api/demo/clock", json={"past_deadline": True}).json()
-        assert moved["now"].startswith("2026-12-01T18:10")
+        assert moved["now"].startswith("2026-12-08T18:10")
         assert len(moved["check"]["alerts"]) == 1

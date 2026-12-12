@@ -10,7 +10,7 @@ def propose_butter(svc, quantity=1.2, unit="kg"):
 
 
 def butter(svc):
-    return svc.repo.get_ingredient("butter").stock_g
+    return svc.repo.get_ingredient("butter").on_hand
 
 
 def test_all_blueprint_tools_registered():
@@ -29,17 +29,18 @@ def test_briefing_scene_one(svc):
     result = execute(svc, "get_business_briefing", {})
     assert result.ok
     s = result.summary
-    assert "3 confirmed orders today" in s
+    assert "3 orders today: 2 completed and 1 ready for collection" in s
+    assert "40 cookies for Anil Kumar (ready for collection)" in s
     assert "24 cupcakes are booked" in s
-    assert "Butter stock is 2.4 kg" in s
-    assert "Lakshmi Dairy" in s and "not yet received" in s
-    assert "No ingredient shortages" in s
+    # Owner's rule: customer orders only; stock, risk and deliveries come up after reported usage.
+    for word in ("On hand", "flour", "140 eggs", "Lakshmi", "shortage", "butter"):
+        assert word not in s, word
     assert result.data["risks"] == []
 
 
 def test_propose_does_not_change_stock(svc):
     result = propose_butter(svc)
-    assert result.data["grams"] == 1200
+    assert (result.data["amount"], result.data["base_unit"]) == (1200, "g")
     assert "1.2 kg" in result.data["readback"]
     assert butter(svc) == 2400
 
@@ -116,9 +117,9 @@ def test_read_tools(svc):
     assert "120 vanilla" not in execute(svc, "calculate_production_capacity", {"product_id": "cupcake"}).summary
     assert execute(svc, "calculate_production_capacity", {"product_id": "cupcake"}).data["units"] == 120
     assert execute(svc, "get_historical_sales", {"product_id": "cupcake", "weekday": "Wednesday"}).data["mean_units"] == 90
-    assert execute(svc, "get_recipe_requirements", {"product_id": "cupcake", "units": 90}).data["grams"]["butter"] == 1800
+    assert execute(svc, "get_recipe_requirements", {"product_id": "cupcake", "units": 90}).data["requirements"]["butter"] == 1800
     assert execute(svc, "get_pending_purchases", {"ingredient_id": "butter"}).data["purchases"][0]["id"] == "PO-501"
-    assert execute(svc, "get_inventory", {"item_id": "BUTTER"}).data["stock_g"] == 2400
+    assert execute(svc, "get_inventory", {"item_id": "BUTTER"}).data["on_hand"] == 2400
 
 
 def test_usage_reason_comes_from_owner_words():
@@ -137,3 +138,89 @@ def test_pending_line_when_delivery_cannot_save_bookings(svc):
          "gap_if_pending_arrives": 75}
     line = pending_line(svc.repo, p, 200, "Lakshmi Dairy")
     assert "booked orders poore nahi honge" in line and "extra butter ka intezaam" in line
+
+
+def test_briefing_stays_orders_only_even_when_stock_is_at_risk(svc):
+    used = execute(svc, "propose_inventory_consumption", {"ingredient_id": "eggs", "quantity": 110, "unit": "eggs"})
+    done = execute(svc, "confirm_pending_action", {"pending_action_id": used.data["pending_action_id"]})
+    assert "60" in done.summary  # the risk is flagged when usage is reported: 30 eggs make 60 cupcakes
+    s = execute(svc, "get_business_briefing", {}).summary
+    assert "eggs" not in s and "Below reorder" not in s and "Risk" not in s
+
+
+def _use(svc, item, quantity, unit):
+    proposed = execute(svc, "propose_inventory_consumption", {"ingredient_id": item, "quantity": quantity, "unit": unit})
+    return execute(svc, "confirm_pending_action", {"pending_action_id": proposed.data["pending_action_id"]}).summary
+
+
+def test_usage_names_the_expected_delivery(svc):
+    s = _use(svc, "butter", 1.2, "kg")
+    assert "you can make 60 now" in s
+    assert "Short for tomorrow's demand: butter (600 g short: needs 1.8 kg, has 1.2 kg). Every other ingredient is enough." in s
+    assert "If Lakshmi Dairy's 1 kg butter delivery due 6:00 PM today (not yet received) arrives, butter is covered." in s
+    assert "With the expected deliveries in, you can make 110 cupcakes." in s
+
+
+def test_only_ingredients_short_of_demand_are_flagged(svc):
+    """Owner's rule: check every ingredient against booked + typical demand; flag only real shortfalls.
+    1.2 kg butter, then 90 eggs: 50 eggs cover the 45 needed for 90 cupcakes, so only butter is flagged."""
+    _use(svc, "butter", 1.2, "kg")
+    s = _use(svc, "eggs", 90, "eggs")
+    assert "Stock is now 50 eggs" in s
+    assert "Short for tomorrow's demand: butter (600 g short" in s
+    assert "eggs (" not in s and "reorder" not in s
+    assert "With the expected deliveries in, you can make 100 cupcakes." in s  # eggs then limit at 100
+
+
+def test_an_ingredient_short_with_no_delivery_says_so(svc):
+    _use(svc, "eggs", 100, "eggs")  # 40 eggs: 90 cupcakes need 45
+    s = _use(svc, "milk", 6, "litre")  # 2 litres: 90 cupcakes need 2.25 litres
+    assert "eggs (5 eggs short: needs 45 eggs, has 40 eggs)" in s
+    assert "milk (250 ml short: needs 2.25 litres, has 2 litres)" in s
+    assert "No eggs delivery is expected." in s and "No milk delivery is expected." in s
+    assert "butter" not in s
+
+
+def test_no_shortfall_says_every_ingredient_is_enough(svc):
+    s = _use(svc, "sugar", 2, "kg")
+    assert "Every ingredient covers the demand for tomorrow." in s
+
+
+def _order_today(svc, quantity, status="confirmed"):
+    today = svc.clock.today().isoformat()
+    svc.db.execute(
+        "INSERT INTO orders (id, customer, product_id, quantity, order_date, fulfilment_date, channel, status) "
+        "VALUES ('ORD-T1', 'Walk-in party', 'cupcake', ?, ?, ?, 'phone', ?)", (quantity, today, today, status))
+
+
+def test_todays_unmade_orders_count_before_tomorrow(svc):
+    _order_today(svc, 50)  # 50 cupcakes still to make today: 1 kg butter
+    s = _use(svc, "butter", 1.2, "kg")  # 1.2 kg left: today 1 kg + tomorrow 1.8 kg = 2.8 kg
+    assert "not enough for today's orders" not in s  # today's orders alone are covered
+    assert "only 10 of the 24 booked cupcakes can be made" in s  # 200 g left for tomorrow after today's 1 kg
+    assert ("Short for today's orders and tomorrow's demand: butter (1.6 kg short: needs 2.8 kg, "
+            "1 kg of it for today's orders, has 1.2 kg)") in s
+    assert "butter is still 600 g short" in s  # Lakshmi's 1 kg is not enough for both days
+
+
+def test_shortfall_for_todays_orders_is_urgent(svc):
+    _order_today(svc, 50)
+    s = _use(svc, "butter", 2.2, "kg")  # 200 g left, today's 50 cupcakes need 1 kg
+    assert s.startswith("Recorded 2.2 kg of butter used. Stock is now 200 g. "
+                        "URGENT: not enough for today's orders still to be made: butter 800 g short.")
+    assert "you can make 0 now" in s  # nothing left for tomorrow once today's orders are made
+
+
+def test_ready_orders_today_need_no_ingredients(svc):
+    _order_today(svc, 50, status="ready")  # already made
+    s = _use(svc, "butter", 1.2, "kg")
+    assert "Short for tomorrow's demand: butter (600 g short: needs 1.8 kg, has 1.2 kg)" in s
+
+
+def test_confirmation_summary_is_facts_not_an_english_question(svc):
+    """Live voice field bug: Gemini read the English "Record 1.5 kg of butter used...?" out verbatim."""
+    s = execute(svc, "propose_inventory_consumption", {"ingredient_id": "butter", "quantity": 1.5, "unit": "kg",
+                                                       "reason": "order"}).summary
+    assert s.startswith("Proposed, NOT recorded yet. In the owner's language")
+    assert "Used: 1.5 kg. Reason: order. Stock would go from 2.4 kg to 900 g." in s
+    assert "?" not in s

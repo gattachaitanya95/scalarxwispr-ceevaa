@@ -21,7 +21,7 @@ def consume_and_watch(svc, deadline="18:00"):
 
 def test_deadline_parsing(svc):
     po = svc.repo.get_purchase("PO-501")
-    now = datetime(2026, 12, 1, 9, 0, tzinfo=IST)
+    now = datetime(2026, 12, 8, 9, 0, tzinfo=IST)
     assert resolve_deadline("18:00", po, now).hour == 18
     assert resolve_deadline("6", po, now).hour == 18  # "six ki" means evening
     assert resolve_deadline("6 pm", po, now).hour == 18
@@ -33,13 +33,13 @@ def test_deadline_parsing(svc):
 
 def test_no_alert_before_deadline(svc):
     consume_and_watch(svc)
-    report = check_due_commitments(svc, datetime(2026, 12, 1, 17, 59, tzinfo=IST))
+    report = check_due_commitments(svc, datetime(2026, 12, 8, 17, 59, tzinfo=IST))
     assert report.alerts == [] and len(report.waiting) == 1
 
 
 def test_missed_deadline_alerts_exactly_once_as_unconfirmed(svc):
     cid = consume_and_watch(svc)
-    svc.clock.set(datetime(2026, 12, 1, 18, 10, tzinfo=IST))
+    svc.clock.set(datetime(2026, 12, 8, 18, 10, tzinfo=IST))
     report = check_due_commitments(svc)
     assert len(report.alerts) == 1
     alert = report.alerts[0]
@@ -60,8 +60,8 @@ def test_missed_deadline_alerts_exactly_once_as_unconfirmed(svc):
 
 def test_full_receipt_before_deadline_means_no_alert(svc):
     cid = consume_and_watch(svc)
-    svc.repo.record_receipt("PO-501", 1000, datetime(2026, 12, 1, 16, 0, tzinfo=IST))
-    report = check_due_commitments(svc, datetime(2026, 12, 1, 18, 10, tzinfo=IST))
+    svc.repo.record_receipt("PO-501", 1000, datetime(2026, 12, 8, 16, 0, tzinfo=IST))
+    report = check_due_commitments(svc, datetime(2026, 12, 8, 18, 10, tzinfo=IST))
     assert report.alerts == []
     assert report.satisfied == [cid]
     assert svc.alerts.list() == []
@@ -69,8 +69,8 @@ def test_full_receipt_before_deadline_means_no_alert(svc):
 
 def test_partial_receipt_still_alerts_with_details(svc):
     consume_and_watch(svc)
-    svc.repo.record_receipt("PO-501", 400, datetime(2026, 12, 1, 16, 0, tzinfo=IST))
-    report = check_due_commitments(svc, datetime(2026, 12, 1, 18, 10, tzinfo=IST))
+    svc.repo.record_receipt("PO-501", 400, datetime(2026, 12, 8, 16, 0, tzinfo=IST))
+    report = check_due_commitments(svc, datetime(2026, 12, 8, 18, 10, tzinfo=IST))
     assert len(report.alerts) == 1
     message = report.alerts[0].message
     assert "600 g" in message and "1 kg mein se sirf 400 g record hua" in message
@@ -90,7 +90,7 @@ def test_cannot_watch_received_purchase(svc):
 def test_alert_is_logged_in_conversation_history(svc):
     conv = svc.conversations.create(svc.clock.now_fn())  # someone is talking right now
     consume_and_watch(svc)
-    svc.clock.set(datetime(2026, 12, 1, 18, 10, tzinfo=IST))
+    svc.clock.set(datetime(2026, 12, 8, 18, 10, tzinfo=IST))
     alert = check_due_commitments(svc).alerts[0]
     logged = [m for m in svc.conversations.messages(conv.id) if m["speaker"] == "alert"]
     assert len(logged) == 1 and logged[0]["source_refs"] == [f"alert:{alert.id}"]
@@ -98,7 +98,7 @@ def test_alert_is_logged_in_conversation_history(svc):
 
 def test_a_deadline_already_passed_is_refused_not_alerted_at_once(svc):
     """At 10 PM, 'remind me if not by six' must make Ceevaa ask again, not fire an alert immediately."""
-    svc.clock.set(datetime(2026, 12, 1, 18, 30, tzinfo=IST))
+    svc.clock.set(datetime(2026, 12, 8, 18, 30, tzinfo=IST))
     result = execute(svc, "create_monitoring_commitment", {"purchase_id": "PO-501", "deadline": "6"})
     assert not result.ok
     assert "already passed" in result.summary and "later time" in result.summary

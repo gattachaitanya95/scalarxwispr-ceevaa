@@ -1,0 +1,7 @@
+id,name,dimension,base_unit,on_hand,reorder_level,updated_time
+butter,Butter,mass,g,2400,1000,07:30
+flour,Flour (Maida),mass,g,18000,5000,07:30
+sugar,Sugar,mass,g,12000,4000,07:30
+eggs,Eggs,count,piece,140,60,07:30
+milk,Milk,volume,ml,8000,2000,07:30
+chocolate,Chocolate,mass,g,3000,500,07:30

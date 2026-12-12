@@ -65,7 +65,8 @@ export function Header(p: Props) {
       <div className="flex items-center gap-1.5">
         {p.clockNow && (
           <span className={`chip whitespace-nowrap ${p.simulated ? "bg-warn-soft text-warn" : "text-muted"}`}
-            title={p.simulated ? "Demo clock jumped ahead (developer control)" : "Today, India time"}>
+            title={p.simulated ? "Simulated demo clock: the story runs on Tuesday 8 December 2026 (developer control)" : "Today, India time"}>
+            {p.simulated && <span className="font-semibold">Simulated ·</span>}
             <span className="hidden sm:inline">{dayLabel(p.clockNow)} ·</span> {clockTime(p.clockNow)}
           </span>
         )}

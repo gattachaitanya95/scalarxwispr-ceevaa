@@ -27,13 +27,13 @@ WORDS: dict[str, str] = {
     "paaya": "पाया", "sahi": "सही", "baat": "बात", "hisaab": "हिसाब", "jismein": "जिसमें", "shamil": "शामिल",
     "isi": "इसी", "aa": "आ", "shayad": "शायद", "kharidne": "ख़रीदने", "na": "न", "pade": "पड़े",
     "karti": "करती", "karta": "करता", "milega": "मिलेगा", "kya": "क्या", "intezaam": "इंतज़ाम",
-    "karna": "करना", "padega": "पड़ेगा", "poore": "पूरे", "honge": "होंगे", "saare": "सारे", "hogi": "होगी",
+    "karna": "करना", "padega": "पड़ेगा", "kami": "कमी", "baaki": "बाकी", "sab": "सब", "kaafi": "काफ़ी", "aane": "आने", "wali": "वाली", "sakenge": "सकेंगे", "jaye": "जाए", "banenge": "बनेंगे", "poore": "पूरे", "honge": "होंगे", "saare": "सारे", "hogi": "होगी",
     "aayi": "आई", "chal": "चल", "par": "पर", "neeche": "नीचे", "badhegi": "बढ़ेगी", "samajhna": "समझना",
     "jo": "जो", "ye": "ये", "wala": "वाला", "aaya": "आया", "lagbhag": "लगभग", "kitna": "कितना", "jaise": "जैसे", "boliye": "बोलिए", "kilo": "किलो", "gram": "ग्राम",
     "expire": "एक्सपायर", "karenge": "करेंगे", "samajh": "समझ", "business": "बिज़नेस", "update": "अपडेट", "aise": "ऐसे", "chahiye": "चाहिए", "hone": "होने", "ya": "या",
     # English loanwords as spoken in Hindi
     "confirmed": "कन्फ़र्म्ड", "confirm": "कन्फ़र्म", "orders": "ऑर्डर्स", "order": "ऑर्डर",
-    "booked": "बुक्ड", "stock": "स्टॉक", "delivery": "डिलीवरी", "record": "रिकॉर्ड", "use": "यूज़",
+    "booked": "बुक्ड", "stock": "स्टॉक", "delivery": "डिलीवरी", "ingredients": "इंग्रीडिएंट्स", "record": "रिकॉर्ड", "use": "यूज़",
     "receive": "रिसीव", "pending": "पेंडिंग", "capacity": "कैपेसिटी", "average": "एवरेज", "sale": "सेल",
     "demand": "डिमांड", "normal": "नॉर्मल", "gap": "गैप", "monitor": "मॉनिटर", "alert": "अलर्ट",
     "ingredient": "इन्ग्रीडिएंट", "shortage": "शॉर्टेज", "reorder": "रीऑर्डर", "level": "लेवल",
@@ -47,6 +47,8 @@ WORDS: dict[str, str] = {
     "key": "की", "add": "ऐड", "hindi": "हिंदी", "english": "इंग्लिश", "no-key": "नो-की", "gemini": "जेमिनी",
     "api": "ए पी आई", "risk": "रिस्क",
     # products, ingredients, names
+    "complete": "कम्प्लीट", "ready": "रेडी", "pickup": "पिकअप", "milk": "दूध", "chocolate": "चॉकलेट",
+    "ml": "एम एल", "litre": "लीटर", "litres": "लीटर", "eggs": "अंडे", "egg": "अंडा", "tray": "ट्रे", "trays": "ट्रे",
     "cupcakes": "कपकेक्स", "cupcake": "कपकेक", "cakes": "केक्स", "cake": "केक", "cookies": "कुकीज़",
     "cookie": "कुकी", "butter": "बटर", "flour": "मैदा", "maida": "मैदा", "sugar": "शुगर", "eggs": "अंडे",
     "cocoa": "कोको", "powder": "पाउडर", "lakshmi": "लक्ष्मी", "dairy": "डेयरी", "annapurna": "अन्नपूर्णा",
@@ -57,7 +59,8 @@ WORDS: dict[str, str] = {
 }
 
 _TIME = re.compile(r"\b(\d{1,2}):(\d{2})\s*(AM|PM)\b")
-_QTY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|g)\b")
+_QTY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|g|ml|litres|litre)\b")
+_UNIT_SPEECH = {"kg": "किलो", "g": "ग्राम", "ml": "एम एल", "litre": "लीटर", "litres": "लीटर"}
 _PO = re.compile(r"\bPO-(\d+)\b")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'-]*[A-Za-z]|[A-Za-z]")
 
@@ -111,7 +114,7 @@ def spoken_number(text: str) -> str:
 def to_speech(text: str) -> str:
     """Devanagari rendering of a Roman Hinglish reply for Hindi text-to-speech."""
     out = _TIME.sub(_spoken_time, text)
-    out = _QTY.sub(lambda m: f"{m.group(1)} {'किलो' if m.group(2) == 'kg' else 'ग्राम'}", out)
+    out = _QTY.sub(lambda m: f"{m.group(1)} {_UNIT_SPEECH[m.group(2)]}", out)
     # Order numbers are read digit by digit ("PO five zero one").
     out = _PO.sub(lambda m: "पी ओ " + " ".join(_ONES[int(d)] for d in m.group(1)), out)
     out = _WORD.sub(_word, out)

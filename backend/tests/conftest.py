@@ -8,12 +8,12 @@ from app.storage.db import Database
 from app.storage.seed import load_seed
 
 IST = timezone(timedelta(hours=5, minutes=30))
-TODAY = date(2026, 12, 1)  # Tuesday: demo clock start
-WEDNESDAY = date(2026, 12, 2)
-NOW = datetime(2026, 12, 1, 9, 0, tzinfo=IST)
+TODAY = date(2026, 12, 8)  # Tuesday: demo clock start
+WEDNESDAY = date(2026, 12, 9)
+NOW = datetime(2026, 12, 8, 9, 0, tzinfo=IST)
 
 
-DEMO_NOW = datetime(2026, 12, 1, 8, 0, tzinfo=IST)  # pinned "today" so tests are deterministic
+DEMO_NOW = datetime(2026, 12, 8, 8, 0, tzinfo=IST)  # pinned "today" so tests are deterministic
 
 
 @pytest.fixture

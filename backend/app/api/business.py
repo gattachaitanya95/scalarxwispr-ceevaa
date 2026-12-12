@@ -82,7 +82,7 @@ WRITE_TOOLS = {"confirm_pending_action", "create_monitoring_commitment", "cancel
 class ConsumeRequest(BaseModel):
     ingredient_id: str
     quantity: float = Field(..., gt=0)
-    unit: Literal["g", "kg"] = "g"
+    unit: str | None = Field(None, max_length=20)
     reason: str = "production"
 
 
@@ -96,7 +96,7 @@ async def propose_consumption(body: ConsumeRequest, svc: Services = Depends(get_
 
 class ReceiptRequest(BaseModel):
     quantity: float | None = Field(None, gt=0)
-    unit: Literal["g", "kg"] = "g"
+    unit: str | None = Field(None, max_length=20)
 
 
 @router.post("/purchases/{purchase_id}/receipt")
