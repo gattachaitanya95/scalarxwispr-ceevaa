@@ -103,6 +103,11 @@ async def voice_ws(ws: WebSocket, token: str = "", svc: Services = Depends(get_s
             pass
     finally:
         svc.hub.unsubscribe(queue)
+        if reason != "owner_ended":  # dropped, not ended by the owner: nothing half-agreed stays confirmable
+            expired = svc.actions.expire_conversation(conversation.id)
+            if expired:
+                log.info("voice session %s (%s): %d open proposal(s) expired", conversation.id, reason, expired)
+                await svc.hub.publish({"type": "state.changed", "reason": "proposal_expired"})
         try:
             await ws.send_json({"type": "session.ended", "reason": reason})
             await ws.close()

@@ -117,6 +117,14 @@ class PendingActions:
         )
         return cur.rowcount
 
+    def expire_conversation(self, conversation_id: str) -> int:
+        """A voice session dropped (network, closed tab): its open proposals can no longer be confirmed, so a
+        later "haan" in a new session never commits something the owner did not hear read back."""
+        cur = self.db.execute(
+            "UPDATE pending_actions SET status = 'expired', resolved_at = ? WHERE status = 'pending' "
+            "AND conversation_id = ?", (self.clock().isoformat(), conversation_id))
+        return cur.rowcount
+
     def cancel(self, action_id: str) -> bool:
         cur = self.db.execute(
             "UPDATE pending_actions SET status = 'cancelled', resolved_at = ? WHERE id = ? AND status = 'pending'",
