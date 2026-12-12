@@ -33,3 +33,26 @@ describe("format", () => {
     expect(sourceLabel("purchases:PO-501")).toBe("Purchase order · PO-501");
   });
 });
+
+import { forOwner, splitFacts } from "../components/Evidence";
+
+describe("evidence", () => {
+  it("labels sources from any table, with @ or : details", () => {
+    expect(sourceLabel("sales_orders@2026-12-09")).toBe("Orders · 2026-12-09");
+    expect(sourceLabel("inventory_items:*")).toBe("Inventory · all");
+    expect(sourceLabel("sales_history:cupcake@Wednesdayx8")).toBe("Sales history · cupcake@Wednesday×8");
+  });
+  it("splits the engine's result into its parts", () => {
+    const parts = splitFacts("DONE: Recorded 1.2 kg. SAY FIRST: Only 60 of 124. NEXT STEP: Offer a backup. DETAILS (only if asked): Demand 124.");
+    expect(parts.map((p) => p.label)).toEqual(["DONE", "SAY FIRST", "NEXT STEP", "DETAILS"]);
+    expect(parts[1].text).toBe("Only 60 of 124.");
+    expect(splitFacts("Butter on hand: 1.2 kg.")).toEqual([{ label: "Result", text: "Butter on hand: 1.2 kg." }]);
+  });
+});
+
+describe("evidence wording", () => {
+  it("hides tool instructions meant for the voice model", () => {
+    expect(forOwner("Offer to watch Lakshmi Dairy's 1 kg butter (due 6:00 PM today); if yes, call create_monitoring_commitment for PO-501."))
+      .toBe("Offer to watch Lakshmi Dairy's 1 kg butter (due 6:00 PM today).");
+  });
+});

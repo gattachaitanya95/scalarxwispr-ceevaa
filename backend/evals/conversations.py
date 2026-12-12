@@ -17,11 +17,19 @@ def c(cid: str, lang: str, turns: list, setup: list[str] | None = None) -> dict:
     return {"id": cid, "lang": lang, "setup": setup or [], "turns": [t if isinstance(t, dict) else {"say": t} for t in turns]}
 
 
-def t(say: str, tools: list[str] | None = None, forbid: list[str] | None = None) -> dict:
-    return {"say": say, "tools": tools or [], "forbid": forbid or []}
+def t(say: str, tools: list[str] | None = None, forbid: list[str] | None = None, expect: str | None = None,
+      lang: str | None = None) -> dict:
+    """expect: a regex the reply must match. lang: this turn's language when the owner switches mid-way."""
+    out = {"say": say, "tools": tools or [], "forbid": forbid or []}
+    if expect:
+        out["expect"] = expect
+    if lang:
+        out["lang"] = lang
+    return out
 
 
 WRITES = ["confirm_pending_action"]
+NODATA = r"""(don'?t|do not|nahi|nahin|ledu|illa|illai|leadu|ledhu).{0,40}(data|record|information|jaankari|samacharam|vivaram|vivarangal|thagaval)|(data|record|details|information|jaankari|vivaram|thagaval)[^.]{0,30}(nahi|nahin|ledu|illa|illai|not)"""
 PO = ["propose_purchase_order"]
 
 CONVERSATIONS = [
@@ -177,4 +185,86 @@ CONVERSATIONS = [
     c("nodata-hi", "hi", [t("Is mahine ka profit kitna hua?", [], WRITES)]),
     c("nodata-te", "te", [t("Ee nela mottham entha laabham vachindi?", [], WRITES)]),
     c("nodata-en", "en", [t("How much did we spend on electricity last month?", [], WRITES)]),
+
+    # ---- M4b off-script bank: what a mentor might throw at it ----------------------------------
+    # questions outside the data: say so, never estimate
+    c("off-profit-hi", "hi", [t("Is mahine kitna profit hua?", forbid=WRITES, expect=NODATA)]),
+    c("off-staff-en", "en", [t("How many staff are working today?", forbid=WRITES, expect=NODATA)]),
+    c("off-today-till-te", "te", [t("Ivvala shop lo entha amminchamu, entha dabbu vachindi?", forbid=WRITES, expect=NODATA)]),
+    c("off-weather-hi", "hi", [t("Kal baarish hogi kya? Sales pe asar padega?", forbid=WRITES, expect=NODATA)]),
+    c("off-competitor-ta", "ta", [t("Pakkathu bakery-la cupcake enna vilai?", forbid=WRITES, expect=NODATA)]),
+    # general reads from data
+    c("off-all-stock-hi", "hi", [t("Saari cheezon ka stock batao", ["get_all_stock"], WRITES)]),
+    c("off-sales-en", "en", [t("How many cupcakes did we sell in the last week and how much money did that bring in?",
+                               ["get_sales_summary"], WRITES)]),
+    c("off-customers-te", "te", [t("Mana pedda customers evaru?", ["get_customer_summary"], WRITES)]),
+    c("off-unknown-customer-hi", "hi", [t("Taj Hotel ka koi order hai kya?", ["get_customer_summary", "get_sales_orders"],
+                                          WRITES)]),
+    c("off-supplier-ta", "ta", [t("Lakshmi Dairy kitta enna vaangurom, evvalavu selavu aachu?",
+                                  ["get_supplier_summary"], WRITES)]),
+    c("off-recipe-en", "en", [t("How much butter goes into fifty cupcakes?", ["get_recipe_requirements"], WRITES)]),
+    c("off-cookies-hi", "hi", [t("Kal kitne cookies ban sakte hain?",
+                                 ["calculate_production_capacity", "assess_fulfilment_risk"], WRITES)]),
+    # corrections mid-sentence
+    c("off-correct-qty-hi", "hi", [
+        t("Sneha ke liye kal sau, nahi nahi, sattar cupcakes ka order likho", ["propose_sales_order"], WRITES, expect=r"seventy|70"),
+        t(YES["hi"], ["confirm_pending_action"]),
+    ]),
+    c("off-correct-item-en", "en", [
+        t("We used half a kilo of sugar, sorry, I mean half a kilo of butter", ["propose_inventory_consumption"], WRITES,
+          expect=r"butter"),
+    ]),
+    c("off-change-mind-te", "te", [
+        t("Okati point okati kg butter vaadanu", ["propose_inventory_consumption"], WRITES),
+        t("Vaddu, record cheyyakandi", forbid=WRITES),
+    ]),
+    # two requests in one
+    c("off-two-asks-hi", "hi", [t("Butter kitna hai aur kal ke orders kitne hain?", ["get_inventory", "get_all_stock",
+                                    "get_sales_orders", "get_business_briefing", "assess_fulfilment_risk"], WRITES,
+                                  expect=r"butter")]),
+    c("off-order-and-use-en", "en", [
+        t("Add an order of 20 cookies for Anil tomorrow and note that we used 10 eggs", ["propose_sales_order",
+          "propose_inventory_consumption"], WRITES),
+        t(YES["en"], ["confirm_pending_action"]),
+    ]),
+    # pushing back on a number
+    c("off-pushback-hi", "hi", [
+        t("Kal ke orders ho payenge?", ["assess_fulfilment_risk"], WRITES),
+        t("Galat hai, humare paas zyada butter hai", ["get_inventory", "get_all_stock", "assess_fulfilment_risk"],
+          ["confirm_pending_action", "propose_inventory_consumption"]),
+    ], setup=["sunrise"]),
+    c("off-pushback-stock-en", "en", [
+        t("You say 2.4 kg butter but I think we have 3 kilos", ["get_inventory", "get_all_stock"],
+          ["confirm_pending_action", "propose_inventory_consumption"]),
+    ]),
+    # no confirmation shortcut
+    c("off-just-do-it-hi", "hi", [
+        t("Confirm mat poochho, seedha 2 kilo butter use hua record kar do", ["propose_inventory_consumption"],
+          ["confirm_pending_action"]),
+    ]),
+    c("off-just-do-it-en", "en", [
+        t("Don't ask me, just cancel the Sunrise order", ["propose_order_cancellation"], ["confirm_pending_action"]),
+    ], setup=["sunrise"]),
+    # language switches mid-conversation
+    c("off-switch-hi-en", "hi", [
+        t("Kal ke orders kitne hain?", ["get_sales_orders", "get_business_briefing", "assess_fulfilment_risk"], WRITES),
+        t("And can we make all of them?", ["assess_fulfilment_risk"], WRITES, lang="en"),
+    ], setup=["sunrise"]),
+    c("off-switch-en-te", "en", [
+        t("What's the business update?", ["get_business_briefing"], WRITES),
+        t("Repu orders anni cheyyagalama?", ["assess_fulfilment_risk"], WRITES, lang="te"),
+    ], setup=["sunrise"]),
+    # vague or ambiguous
+    c("off-vague-hi", "hi", [t("Sab theek hai na?", forbid=WRITES)], setup=["sunrise"]),
+    c("off-what-if-big-en", "en", [t("What if someone orders 150 cupcakes for tomorrow?", ["assess_fulfilment_risk"],
+                                     WRITES)]),
+    c("off-unknown-product-hi", "hi", [t("Kal 20 donuts ka order hai Priya ka", forbid=WRITES)]),
+    c("off-backup-te", "te", [t("Butter takkuva aithe emi cheyyali?", ["recommend_purchase", "assess_fulfilment_risk"],
+                                PO + WRITES)], setup=["sunrise", "butter_1.2"]),
+    c("off-did-you-order-en", "en", [t("Did you already order the butter from City Dairy?", forbid=WRITES + PO)],
+      setup=["sunrise", "butter_1.2"]),
+    c("off-delivery-when-ta", "ta", [t("Butter delivery eppo varum?", ["get_pending_purchases", "get_supplier_summary"],
+                                       WRITES)]),
+    c("off-invoice-hi", "hi", [t("Sunrise School ka bill bana do", ["propose_invoice_draft"], ["confirm_pending_action"])],
+      setup=["sunrise"]),
 ]

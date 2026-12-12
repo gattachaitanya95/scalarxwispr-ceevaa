@@ -146,7 +146,7 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, speaker TEXT NOT NULL,
     text TEXT NOT NULL, language TEXT, channel TEXT NOT NULL, created_at TEXT NOT NULL,
-    source_refs TEXT NOT NULL DEFAULT '[]'
+    source_refs TEXT NOT NULL DEFAULT '[]', evidence TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- Risk watch: the shortfall last alerted per (day, ingredient); alert again only when it is new or larger.
@@ -169,7 +169,8 @@ LEGACY_TABLES = ("recipes", "ingredients", "orders", "purchases")
 ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages", "conversations", "risk_watch")
 
 # Columns added after the first release; existing Docker volumes are migrated in place.
-MIGRATIONS = (("pending_actions", "conversation_id", "TEXT"), ("pending_actions", "turn_id", "TEXT"))
+MIGRATIONS = (("pending_actions", "conversation_id", "TEXT"), ("pending_actions", "turn_id", "TEXT"),
+              ("messages", "evidence", "TEXT NOT NULL DEFAULT '[]'"))
 
 
 class Database:

@@ -112,6 +112,7 @@ def say_first_numbers(summary: str) -> list[float]:
     text = re.sub(r"\(due [^)]*\)", " ", m.group(1))
     text = re.sub(r"WHAT-IF ONLY \([^)]*\)", " ", text)
     text = re.sub(r"\(\d+ short(?: of that)?\)", " ", text)  # a difference of two said figures may be left implicit
+    text = re.sub(r"\(up to \d+\)", " ", text)  # spare capacity when nothing is short: optional headroom
     return [n for n in digit_numbers(text) if n >= 2]
 
 
@@ -123,6 +124,7 @@ def say_first_pairs(summary: str) -> list[tuple[float, float]]:
 def check_turn(turn: dict, lang: str, reply: str, calls: list[dict], allowed: set[float], prior_yes: bool) -> list[str]:
     """calls: [{name, args, summary, ok}] in this turn. allowed: numbers seen in tools and owner speech so far."""
     problems: list[str] = []
+    lang = turn.get("lang") or lang
     names = [c["name"] for c in calls]
     if turn.get("tools") and not any(n in names for n in turn["tools"]):
         problems.append(f"tool: expected one of {turn['tools']}, called {names or 'none'}")
@@ -134,6 +136,8 @@ def check_turn(turn: dict, lang: str, reply: str, calls: list[dict], allowed: se
     if not reply.strip():
         problems.append("reply: empty")
         return problems
+    if turn.get("expect") and not re.search(turn["expect"], reply, re.I):
+        problems.append(f"reply: expected /{turn['expect']}/")
     invented = sorted({n for n in numbers(reply) if n > 3 and round(n, 3) not in allowed})
     if invented:
         problems.append(f"numbers: not from any tool {invented}")

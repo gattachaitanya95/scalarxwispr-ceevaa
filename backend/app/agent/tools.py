@@ -252,9 +252,12 @@ def get_business_briefing(svc: "Services", args: BriefingArgs) -> ToolResult:
     if b.tomorrow_booked:
         booked = join_list([counted(repo, pid, n) for pid, n in b.tomorrow_booked.items()])
         parts.append(f"{day_name(day + timedelta(days=1), svc.clock.today()).capitalize()}, {booked} are booked.")
-    # Owner's rule (11 Dec): the business update is customer orders only. Stock, risk and supplier
-    # deliveries come up when the owner reports usage or asks about them, never here.
+    # Owner's rule (11 Dec, revised 12 Dec): customer orders only, plus ONE offer sentence when a real
+    # shortfall exists. Never stock levels or reorder warnings.
     refs = [f"orders:{o.id}" for o in b.today_orders]
+    if day == svc.clock.today() and (line := shortfall_line(svc)):
+        parts.append(line)
+        refs.append("inventory_items:*")
     return ToolResult(summary=" ".join(parts), data=b.model_dump(mode="json"), source_refs=refs)
 
 
@@ -461,6 +464,18 @@ def tomorrow_risk(svc: "Services") -> FulfilmentRisk:
     return assess_fulfilment(svc.repo, svc.clock.today(), svc.clock.today() + timedelta(days=1))
 
 
+def shortfall_line(svc: "Services") -> str:
+    """Decision 14: one sentence naming a real shortfall (today's or tomorrow's orders or typical demand) and
+    offering details; "" when nothing is short. Used by the business update and the session opener."""
+    risk = tomorrow_risk(svc)
+    if not risk.shortfalls:
+        return ""
+    items = join_list([f"{ingredient_name(svc.repo, s.ingredient_id)} ({qty(svc.repo, s.ingredient_id, s.short)} "
+                       "short)" for s in risk.shortfalls])
+    when = "today's orders" if situation(svc, risk).level == "urgent" else f"{day_name(risk.target_date, svc.clock.today())}'s orders"
+    return f"One thing: for {when}, {items}. Offer the details; do not give them unless asked."
+
+
 class SalesOrdersArgs(BaseModel):
     fulfilment_date: str | None = Field(None, description="today, tomorrow, a weekday or YYYY-MM-DD. Default: all open")
     status: Literal["confirmed", "ready", "fulfilled", "cancelled"] | None = Field(None, description="Filter by status")
@@ -478,7 +493,15 @@ def get_sales_orders(svc: "Services", args: SalesOrdersArgs) -> ToolResult:
              f"{o.customer_name}, due {day_name(o.fulfilment_date, svc.clock.today())}"
              + (f" at {o.fulfilment_time}" if o.fulfilment_time else "") + f" ({STATUS_WORDS.get(o.status, o.status)})"
              for o in orders]
-    return ToolResult(summary="; ".join(parts) + ".", data={"orders": [o.model_dump(mode="json") for o in orders]},
+    # Totals per day and product, so a "how many" question is answered from the engine, never added up by the model.
+    totals: dict[tuple[date, str], int] = {}
+    for o in orders:
+        for line in o.lines:
+            totals[(o.fulfilment_date, line.product_id)] = totals.get((o.fulfilment_date, line.product_id), 0) + line.quantity
+    total_text = "; ".join(f"{day_name(d, svc.clock.today())}: {len([o for o in orders if o.fulfilment_date == d])} "
+                           f"orders, {counted(svc.repo, pid, n)} in total" for (d, pid), n in totals.items()
+                           if sum(1 for o in orders if o.fulfilment_date == d for l in o.lines if l.product_id == pid) > 1)
+    return ToolResult(summary="; ".join(parts) + "." + (f" Totals: {total_text}." if total_text else ""), data={"orders": [o.model_dump(mode="json") for o in orders]},
                       source_refs=[f"sales_orders:{o.id}" for o in orders])
 
 
@@ -887,6 +910,138 @@ def get_invoices(svc: "Services", args: InvoicesArgs) -> ToolResult:
                     f"(tax not configured)." for i in invoices)
     return ToolResult(summary=text, data={"invoices": [i.model_dump(mode="json") for i in invoices]},
                       source_refs=[f"invoices:{i.id}" for i in invoices])
+
+
+# ---- general read-only questions (M4b): every answer from data, "no data" when we do not hold it ----------------
+
+NO_DATA = "I don't have that data"
+
+
+class NoArgs(BaseModel):
+    pass
+
+
+@tool("get_all_stock", "Stock on hand of every item, with any open delivery for it.", NoArgs)
+def get_all_stock(svc: "Services", args: NoArgs) -> ToolResult:
+    open_by_item: dict[str, int] = {}
+    for p in svc.repo.list_purchases(open_only=True):
+        if p.outstanding_g:
+            open_by_item[p.ingredient_id] = open_by_item.get(p.ingredient_id, 0) + p.outstanding_g
+    parts = []
+    for ing in svc.repo.list_ingredients():
+        text = f"{ing.name} {qty(svc.repo, ing.id, ing.on_hand)}"
+        if open_by_item.get(ing.id):
+            text += f" (plus {qty(svc.repo, ing.id, open_by_item[ing.id])} expected)"
+        parts.append(text)
+    return ToolResult(summary="On hand now: " + "; ".join(parts) + ".",
+                      data={"items": [i.model_dump(mode="json") for i in svc.repo.list_ingredients()],
+                            "expected": open_by_item},
+                      source_refs=["inventory_items:*", "purchase_orders:open"])
+
+
+class SalesSummaryArgs(BaseModel):
+    product_id: str | None = Field(None, description="Product id; default every product")
+    days: int = Field(7, ge=1, le=120, description="How many past days, ending yesterday")
+
+
+@tool("get_sales_summary",
+      "Completed sales and takings (units x current price) over past days. Today's till is not recorded.",
+      SalesSummaryArgs)
+def get_sales_summary(svc: "Services", args: SalesSummaryArgs) -> ToolResult:
+    today = svc.clock.today()
+    start = today - timedelta(days=args.days)
+    products = [require_product(svc, args.product_id)] if args.product_id else svc.repo.list_products()
+    parts, refs, total, priced = [], [], Decimal(0), True
+    for product in products:
+        rows = [r for r in svc.repo.list_sales(product.id, today) if r.date >= start]
+        if not rows:
+            continue
+        units = sum(r.quantity for r in rows)
+        line = f"{counted(svc.repo, product.id, units)} on {len(rows)} day{'s' if len(rows) != 1 else ''}"
+        if product.price is None:
+            priced = False
+        else:
+            line += f" at {money(product.price)} each, {money(product.price * units)}"
+            total += product.price * units
+        parts.append(line)
+        refs.append(f"sales_history:{product.id}@{start.isoformat()}..{(today - timedelta(days=1)).isoformat()}")
+    if not parts:
+        return ToolResult(summary=f"{NO_DATA}: no sales recorded in the last {args.days} days.",
+                          data={"products": []})
+    note = (" Sales are recorded for past days only; today's walk-in sales are not recorded, so I don't have "
+            "today's takings.")
+    takings = (f" Takings {money(total)} at today's prices." if priced and len(parts) > 1
+               else "" if priced else " Some prices are not set, so no total.")
+    return ToolResult(summary=f"Last {args.days} days: " + "; ".join(parts) + "." + takings + note,
+                      data={"days": args.days, "total": str(total) if priced else None}, source_refs=refs)
+
+
+class CustomerArgs(BaseModel):
+    customer: str | None = Field(None, description="One customer's name; default all customers ranked by value")
+
+
+@tool("get_customer_summary", "Orders by customer: count, units and value, biggest first; or one customer's orders.",
+      CustomerArgs)
+def get_customer_summary(svc: "Services", args: CustomerArgs) -> ToolResult:
+    orders = [o for o in svc.repo.list_sales_orders() if o.status != "cancelled"]
+    if args.customer:
+        wanted = args.customer.strip().lower()
+        orders = [o for o in orders if wanted in o.customer_name.lower()]
+        if not orders:
+            return ToolResult(summary=f"{NO_DATA}: no orders from {args.customer}.", data={"customers": []})
+    by: dict[str, dict[str, Any]] = {}
+    for o in orders:
+        c = by.setdefault(o.customer_name, {"orders": 0, "value": Decimal(0), "priced": True, "ids": [], "lines": []})
+        c["orders"] += 1
+        c["ids"].append(o.id)
+        for line in o.lines:
+            c["lines"].append(counted(svc.repo, line.product_id, line.quantity))
+            if line.total is None:
+                c["priced"] = False
+            else:
+                c["value"] += line.total
+    ranked = sorted(by.items(), key=lambda kv: kv[1]["value"], reverse=True)
+    parts = [f"{name}: {c['orders']} order{'s' if c['orders'] != 1 else ''} ({join_list(c['lines'])})"
+             + (f", {money(c['value'])}" if c["priced"] else ", price not set") for name, c in ranked]
+    return ToolResult(summary="Customers by order value: " + "; ".join(parts) + ". Orders on record only.",
+                      data={"customers": [{"name": n, "orders": c["orders"], "value": str(c["value"])}
+                                          for n, c in ranked]},
+                      source_refs=[f"sales_orders:{i}" for _, c in ranked for i in c["ids"]])
+
+
+class SupplierArgs(BaseModel):
+    supplier: str | None = Field(None, description="One supplier's name; default all")
+
+
+@tool("get_supplier_summary",
+      "Suppliers: what each sells (pack, price), purchase orders open and received, and spend on them.", SupplierArgs)
+def get_supplier_summary(svc: "Services", args: SupplierArgs) -> ToolResult:
+    suppliers = svc.repo.list_suppliers()
+    if args.supplier:
+        wanted = args.supplier.strip().lower()
+        suppliers = [s for s in suppliers if wanted in s.name.lower()]
+        if not suppliers:
+            return ToolResult(summary=f"{NO_DATA}: no supplier called {args.supplier}.", data={"suppliers": []})
+    pos = svc.repo.list_purchase_orders()
+    today = svc.clock.today()
+    parts, refs = [], []
+    for s in suppliers:
+        sells = [f"{ingredient_name(svc.repo, i.ingredient_id)} in {qty(svc.repo, i.ingredient_id, i.pack_size)} packs"
+                 + (f" at {money(i.price_per_pack)}" if i.price_per_pack is not None else " (price unknown)")
+                 for i in svc.repo.list_supplier_items() if i.supplier_id == s.id]
+        mine = [po for po in pos if po.supplier_id == s.id and po.status != "cancelled"]
+        open_ = [f"{po.id} due {clock_time(po.expected_at)} {day_name(po.expected_at.date(), today)}"
+                 for po in mine if po.status in ("open", "partial")]
+        totals = [po.total for po in mine]
+        spend = (money(sum(totals, Decimal(0))) if totals and all(t is not None for t in totals)
+                 else "spend unknown (a price is missing)" if totals else "no orders yet")
+        text = f"{s.name} sells {join_list(sells) or 'nothing on record'}; {len(mine)} order{'s' if len(mine) != 1 else ''}"
+        text += f", open: {join_list(open_)}" if open_ else ", none open"
+        text += f"; ordered value {spend}" if totals else ""
+        parts.append(text)
+        refs += [f"suppliers:{s.id}"] + [f"purchase_orders:{po.id}" for po in mine]
+    return ToolResult(summary=". ".join(parts) + ".", data={"suppliers": [s.model_dump(mode="json") for s in suppliers]},
+                      source_refs=refs)
 
 
 class ConfirmArgs(BaseModel):

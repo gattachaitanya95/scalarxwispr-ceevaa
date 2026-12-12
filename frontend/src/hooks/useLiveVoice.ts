@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EchoGate, PcmPlayer, rms } from "../lib/audio";
+import type { Evidence } from "../lib/api";
 
 export type LiveEvent =
   | { type: "session.ready"; conversation_id: string; conversation_created: boolean; model: string }
-  | { type: "transcript"; role: "owner" | "assistant"; text: string; final: boolean; turn: number }
+  | { type: "transcript"; role: "owner" | "assistant"; text: string; final: boolean; turn: number;
+      evidence?: Evidence[] }
   | { type: "tool"; name: string; status: "started" | "completed"; ok?: boolean; summary?: string;
       pending_action_id?: string | null; resolved?: { id: string; status: "confirmed" | "cancelled" } | null;
       source_refs?: string[]; turn: number }

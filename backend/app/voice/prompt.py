@@ -26,8 +26,13 @@ def build_system_prompt(svc: "Services", conversation_id: str | None = None) -> 
     for item in repo.list_supplier_items():
         sells.setdefault(names.get(item.supplier_id, item.supplier_id), []).append(item.ingredient_id)
     suppliers = "; ".join(f"{name} sells {', '.join(items)}" for name, items in sells.items()) or "none"
+    from ..agent.tools import shortfall_line
+
+    opener = shortfall_line(svc)
+    opener = (f"\nSESSION OPENER\n- In your first reply of this session, after answering, add one sentence in the "
+              f"owner's language: {opener}\n") if opener else ""
     return (_base(svc, now, tomorrow, products, ingredients, open_pos)
-            + f"- Suppliers: {suppliers}.\n" + _continuing(svc, conversation_id))
+            + f"- Suppliers: {suppliers}.\n" + opener + _continuing(svc, conversation_id))
 
 
 def _continuing(svc: "Services", conversation_id: str | None) -> str:
@@ -125,7 +130,8 @@ Now: {now:%A %d %B %Y}, {clock_time(now)} (India). Tomorrow is {tomorrow:%A}.
 - Typical weekday sales already include pre-orders: never add booked orders to them.
 
 4. WHICH TOOL
-- Business update / "aaj ka kya hai": get_business_briefing. It is customer orders only.
+- Business update / "aaj ka kya hai": get_business_briefing. It is customer orders, plus one sentence
+  when something is short: say that sentence as an offer, never the details unless asked.
 - Stock of an item: get_inventory. If the owner only states a level ("1.2 kilo hai"), check it with
   get_inventory, say what the records show and ask what happened; never propose a correction yourself.
 - "Can we make the orders", tomorrow's risk, "why / how much short": assess_fulfilment_risk.
@@ -136,6 +142,11 @@ Now: {now:%A %d %B %Y}, {clock_time(now)} (India). Tomorrow is {tomorrow:%A}.
 - Orders list: get_sales_orders. Typical weekday: get_historical_sales. Recent days:
   get_recent_sales_trend. Recipe: get_recipe_requirements. Open deliveries: get_pending_purchases.
   Invoices made: get_invoices.
+- Questions outside the story: stock of everything: get_all_stock. Sales or takings over past days:
+  get_sales_summary. Customers, biggest customers, one customer's orders: get_customer_summary. Suppliers,
+  what they sell, their orders and spend: get_supplier_summary.
+- If no tool holds the answer (profit, staff, weather, competitors, today's till), say plainly that you
+  don't have that data, in their language, and say what you can tell instead. Never estimate it.
 
 5. CHANGES NEED THE OWNER'S YES
 - Ingredients used: propose_inventory_consumption, one call per item. Delivery arrived (all or part):

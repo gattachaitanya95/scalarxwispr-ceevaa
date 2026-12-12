@@ -95,6 +95,16 @@ export interface StoredMessage {
   text: string;
   created_at: string;
   source_refs: string[];
+  evidence?: Evidence[];
+}
+
+/** One tool call behind a reply: the engine's facts and the data they came from ("Why this number?"). */
+export interface Evidence {
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  facts: string;
+  sources: string[];
 }
 
 export interface Capabilities {
@@ -152,6 +162,7 @@ export interface ChatResponse {
   tool_calls: ToolCall[];
   pending_action: { id: string; readback: string; expires_at: string } | null;
   source_refs: string[];
+  evidence?: Evidence[];
   alerts: Alert[];
   conversation_id: string;
   conversation_created: boolean;

@@ -55,11 +55,17 @@ const SOURCE_LABELS: Record<string, string> = {
   commitments: "Monitoring",
   alerts: "Alert",
   inventory_movements: "Stock log",
+  sales_orders: "Orders",
+  purchase_orders: "Purchase order",
+  supplier_items: "Supplier price list",
+  invoices: "Invoice",
+  customers: "Customers",
 };
 
 /** "sales_history:cupcake@Wednesdayx8" -> "Sales history · cupcake@Wednesday×8" */
 export function sourceLabel(ref: string): string {
-  const [table, ...rest] = ref.split(":");
-  const detail = rest.join(":").replace(/x(\d+)$/, "×$1");
+  const cut = ref.search(/[:@]/);
+  const table = cut < 0 ? ref : ref.slice(0, cut);
+  const detail = (cut < 0 ? "" : ref.slice(cut + 1)).replace(/x(\d+)$/, "×$1").replace(/^\*$/, "all");
   return `${SOURCE_LABELS[table] ?? table}${detail ? ` · ${detail}` : ""}`;
 }

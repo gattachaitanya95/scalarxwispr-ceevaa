@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import type { Severity } from "../lib/api";
+import type { Movement, Severity } from "../lib/api";
+import { EvidenceView } from "./Evidence";
 import type { Turn } from "../lib/conversation";
 import { sourceLabel } from "../lib/format";
 import { BellIcon } from "./Icons";
@@ -8,6 +9,7 @@ interface Props {
   turns: Turn[];
   busy: boolean;
   showSources: boolean;
+  movements: Movement[];
   resolvedAlerts: Set<number>;
   onConfirm: (pendingId: string) => void;
   onCancel: (pendingId: string) => void;
@@ -78,7 +80,8 @@ export function Session(p: Props) {
                 {t.pending.status === "confirmed" ? "✓ Recorded" : "Not recorded"}
               </div>
             )}
-            {p.showSources && (t.sources?.length ?? 0) > 0 && (
+            {t.evidence && <EvidenceView evidence={t.evidence} movements={p.movements} />}
+            {p.showSources && !t.evidence && (t.sources?.length ?? 0) > 0 && (
               <div className="mt-1 flex flex-wrap gap-1">
                 {t.sources!.map((s) => (
                   <span key={s} className="chip !py-0.5 bg-surface-2 text-muted">{sourceLabel(s)}</span>

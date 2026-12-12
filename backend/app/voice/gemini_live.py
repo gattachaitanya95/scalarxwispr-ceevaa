@@ -57,6 +57,7 @@ class LiveRelay:
         self.turn = 0
         self.reply_audio = bytearray()  # only kept when VOICE_DEBUG_AUDIO is on
         self.owner_lang: str | None = None  # from the script of the owner's speech (te / hi / ta)
+        self.evidence: list[dict[str, Any]] = []  # tool calls behind the reply being built ("Why this number?")
         self.owner_text = ""
         self.assistant_text = ""
         self.previous_assistant = ""  # Ceevaa's last finished line: context for a misheard owner caption
@@ -151,6 +152,7 @@ class LiveRelay:
                 current_turn.reset(turn_token)
             # Business data only (no keys or audio): lets a wrong spoken answer be traced to its tool result.
             log.info("tool %s %s -> ok=%s: %s", fc.name, args, result.ok, result.summary[:400])
+            self.evidence.append(evidence_entry(fc.name, args, result))
             # The engine, not the model, words clock times in the owner's language.
             self.owner_lang = detect_language(self.owner_text) or self.owner_lang
             payload: dict[str, Any] = {"ok": result.ok,
@@ -188,13 +190,16 @@ class LiveRelay:
             self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn(), first_text=owner)
         if assistant:
             # Language is whatever the owner spoke (mirrored), so it is not labelled here.
-            assistant_message_id = self.svc.messages.add(self.conversation.id, "assistant", assistant, "voice", now)
+            evidence, self.evidence = self.evidence, []
+            assistant_message_id = self.svc.messages.add(
+                self.conversation.id, "assistant", assistant, "voice", now,
+                source_refs=sorted({ref for e in evidence for ref in e["sources"]}), evidence=evidence)
             self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn())
         if owner and not self.system_turn:
             await self.send_json({"type": "transcript", "role": "owner", "text": owner, "final": True, "turn": self.turn})
         if assistant:
             await self.send_json({"type": "transcript", "role": "assistant", "text": assistant, "final": True,
-                                  "turn": self.turn})
+                                  "turn": self.turn, "evidence": evidence, "message_id": assistant_message_id})
         await self.send_json({"type": "turn.complete", "turn": self.turn})
         if self.romanize is not None:
             for role, message_id, text in (("owner", owner_message_id, owner),
@@ -238,6 +243,11 @@ class LiveRelay:
             pass
         # Always announce it: browsers whose voice socket is gone reload the open conversation from the log.
         await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id, "captions": True})
+
+
+def evidence_entry(name: str, args: dict[str, Any], result: ToolResult) -> dict[str, Any]:
+    """What the evidence view shows for one tool call: the engine's facts and the data they came from."""
+    return {"tool": name, "args": args, "ok": result.ok, "facts": result.summary, "sources": list(result.source_refs)}
 
 
 def save_reply_audio(conversation_id: str, turn: int, pcm: bytes, text: str) -> None:

@@ -140,12 +140,14 @@ def test_pending_line_when_delivery_cannot_save_bookings(svc):
     assert "booked orders poore nahi honge" in line and "extra butter ka intezaam" in line
 
 
-def test_briefing_stays_orders_only_even_when_stock_is_at_risk(svc):
+def test_briefing_is_orders_plus_one_offer_sentence_when_stock_is_at_risk(svc):
     used = execute(svc, "propose_inventory_consumption", {"ingredient_id": "eggs", "quantity": 110, "unit": "eggs"})
     done = execute(svc, "confirm_pending_action", {"pending_action_id": used.data["pending_action_id"]})
     assert "60" in done.summary  # the risk is flagged when usage is reported: 30 eggs make 60 cupcakes
     s = execute(svc, "get_business_briefing", {}).summary
-    assert "eggs" not in s and "Below reorder" not in s and "Risk" not in s
+    assert s.endswith("One thing: for tomorrow's orders, eggs (15 eggs short). Offer the details; do not give them "
+                      "unless asked.")
+    assert "Below reorder" not in s and "Risk" not in s and "60" not in s
 
 
 def _use(svc, item, quantity, unit):

@@ -214,12 +214,14 @@ class Messages:
 
     def add(
         self, session_id: str, speaker: str, text: str, channel: str, at: datetime,
-        language: str | None = None, source_refs: list[str] | None = None,
+        language: str | None = None, source_refs: list[str] | None = None, evidence: list[dict] | None = None,
     ) -> int:
+        """evidence: the tool calls behind an assistant reply (tool, args, the engine's facts, sources)."""
         cur = self.db.execute(
-            "INSERT INTO messages (session_id, speaker, text, language, channel, created_at, source_refs) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, speaker, text, language, channel, at.isoformat(), json.dumps(source_refs or [])),
+            "INSERT INTO messages (session_id, speaker, text, language, channel, created_at, source_refs, evidence) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, speaker, text, language, channel, at.isoformat(), json.dumps(source_refs or []),
+             json.dumps(evidence or [])),
         )
         return cur.lastrowid
 
@@ -328,5 +330,6 @@ class Conversations:
         for r in rows:
             item = dict(r)
             item["source_refs"] = json.loads(item["source_refs"])
+            item["evidence"] = json.loads(item.get("evidence") or "[]")
             out.append(item)
         return out

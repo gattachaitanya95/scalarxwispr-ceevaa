@@ -1,5 +1,5 @@
 // Conversation state: owner turns, assistant replies (with sources + pending confirmations) and alerts.
-import type { Alert, ChatResponse, Severity, StoredMessage, ToolCall } from "./api";
+import type { Alert, ChatResponse, Evidence, Severity, StoredMessage, ToolCall } from "./api";
 
 export type PendingStatus = "open" | "confirmed" | "cancelled";
 
@@ -9,6 +9,7 @@ export interface Turn {
   text: string;
   at: string;
   sources?: string[];
+  evidence?: Evidence[];
   toolCalls?: ToolCall[];
   pending?: { id: string; status: PendingStatus };
   severity?: Severity;
@@ -29,7 +30,8 @@ export type ConversationAction =
   | { type: "error"; text: string; at: string }
   | { type: "busy"; busy: boolean }
   | { type: "resolve"; pendingId: string; status: PendingStatus }
-  | { type: "live_transcript"; role: "owner" | "assistant"; text: string; turnKey: string; at: string }
+  | { type: "live_transcript"; role: "owner" | "assistant"; text: string; turnKey: string; at: string;
+      evidence?: Evidence[] }
   | { type: "live_tool"; turnKey: string; pendingId?: string | null; sources?: string[]; at: string }
   | { type: "clear" };
 
@@ -71,6 +73,7 @@ export function conversationReducer(state: ConversationState, action: Conversati
           text: m.text,
           at: m.created_at,
           sources: m.source_refs,
+          evidence: m.evidence?.length ? m.evidence : undefined,
         });
       }
       return { ...state, turns, busy: false };
@@ -85,6 +88,7 @@ export function conversationReducer(state: ConversationState, action: Conversati
         text: r.reply,
         at: action.at,
         sources: r.source_refs,
+        evidence: r.evidence?.length ? r.evidence : undefined,
         toolCalls: r.tool_calls,
         pending: r.pending_action ? { id: r.pending_action.id, status: "open" } : undefined,
       };
@@ -112,10 +116,12 @@ export function conversationReducer(state: ConversationState, action: Conversati
     case "live_transcript": {
       // Streaming captions: one turn per (live turn, role), updated in place as words arrive.
       const id = `live-${action.turnKey}-${action.role}`;
+      const evidence = action.evidence?.length ? action.evidence : undefined;
       if (state.turns.some((t) => t.id === id)) {
-        return { ...state, turns: state.turns.map((t) => (t.id === id ? { ...t, text: action.text } : t)) };
+        return { ...state, turns: state.turns.map((t) => (t.id === id ? { ...t, text: action.text,
+          evidence: evidence ?? t.evidence } : t)) };
       }
-      const turn: Turn = { id, role: action.role, text: action.text, at: action.at };
+      const turn: Turn = { id, role: action.role, text: action.text, at: action.at, evidence };
       if (action.role === "owner") {
         // Keep the owner's words above Ceevaa's reply for the same live turn.
         const replyIdx = state.turns.findIndex((t) => t.id === `live-${action.turnKey}-assistant`);

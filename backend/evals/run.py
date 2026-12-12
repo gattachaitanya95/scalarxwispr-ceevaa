@@ -59,6 +59,16 @@ SETUP = {
 }
 
 
+def opener_numbers(conv: dict) -> set[float]:
+    """Numbers the system prompt itself hands the model: the session opener's shortfall sentence."""
+    from app.agent.tools import shortfall_line
+
+    svc = build_services(":memory:", now_fn=lambda: START, clock_start=START)
+    for step in conv["setup"]:
+        SETUP[step](svc)
+    return equivalents(digit_numbers(shortfall_line(svc)))
+
+
 def run_conversation(client, conv: dict) -> dict:
     from google.genai import types
 
@@ -72,7 +82,7 @@ def run_conversation(client, conv: dict) -> dict:
         temperature=0.7,
     )
     contents: list = []
-    allowed: set[float] = set()
+    allowed: set[float] = opener_numbers(conv)
     turns_out = []
     for index, turn in enumerate(conv["turns"]):
         allowed |= equivalents(numbers(turn["say"]))
@@ -195,7 +205,7 @@ def main() -> None:
         spec = {c["id"]: c for c in ALL}
         results = json.loads((HERE / "reports" / "latest.json").read_text(encoding="utf8"))
         for r in results:
-            allowed: set[float] = set()
+            allowed: set[float] = opener_numbers(spec[r["id"]])
             for turn, t in zip(spec[r["id"]]["turns"], r["turns"]):
                 allowed |= equivalents(numbers(t["say"]))
                 for c in t["calls"]:

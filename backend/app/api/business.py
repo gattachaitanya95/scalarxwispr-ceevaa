@@ -51,7 +51,9 @@ async def chat(body: ChatRequest, svc: Services = Depends(get_services)) -> dict
     finally:
         current_conversation.reset(token)
         current_turn.reset(turn_token)
-    svc.messages.add(conv.id, "assistant", reply.reply, "text", now, reply.language, reply.source_refs)
+    evidence = [{"tool": c.name, "args": c.args, "ok": c.ok, "facts": c.summary, "sources": c.source_refs}
+                for c in reply.tool_calls]
+    svc.messages.add(conv.id, "assistant", reply.reply, "text", now, reply.language, reply.source_refs, evidence)
     svc.conversations.set_awaiting(conv.id, reply.awaiting)
     svc.conversations.touch(conv.id, svc.clock.now_fn(), first_text=user_text)
 
@@ -61,6 +63,7 @@ async def chat(body: ChatRequest, svc: Services = Depends(get_services)) -> dict
     await svc.hub.publish({"type": "conversations.changed", "id": conv.id})
     return reply.model_dump() | {
         "source_refs": reply.source_refs,
+        "evidence": evidence,
         "alerts": alerts,
         "conversation_id": conv.id,
         "conversation_created": created,

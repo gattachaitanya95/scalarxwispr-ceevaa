@@ -5,6 +5,7 @@ import { BusinessPanel } from "./components/BusinessPanel";
 import { Composer } from "./components/Composer";
 import { ConversationList } from "./components/ConversationList";
 import { GuidedActions, type GuidedStep } from "./components/GuidedActions";
+import { ExampleQuestions } from "./components/ExampleQuestions";
 import { Header } from "./components/Header";
 import { KeyIcon } from "./components/Icons";
 import { MicButton } from "./components/MicButton";
@@ -198,7 +199,8 @@ export default function App() {
                    explicit: !!(c && c.id === e.conversation_id && c.explicit), past: false });
       void refreshHistory();
     } else if (e.type === "transcript") {
-      dispatch({ type: "live_transcript", role: e.role, text: e.text, turnKey: turnKey(e.turn), at: now() });
+      dispatch({ type: "live_transcript", role: e.role, text: e.text, turnKey: turnKey(e.turn), at: now(),
+                 evidence: e.evidence });
     } else if (e.type === "tool") {
       if (e.status === "started") {
         setToolRunning(true);
@@ -378,8 +380,12 @@ export default function App() {
         />
 
         <main className="mx-auto flex w-full max-w-xl flex-1 flex-col overflow-hidden px-4">
-          <div className={`shrink-0 transition-all ${hasSession ? "pt-1" : "flex flex-1 items-center justify-center pb-16"}`}>
+          <div className={`shrink-0 transition-all ${hasSession ? "pt-1" : "flex flex-1 flex-col items-center justify-center gap-6 pb-16"}`}>
             <MicButton state={mState} interim={interim} modeLabel={modeLabel} compact={hasSession} onPress={onMic} />
+            {!hasSession && (
+              <ExampleQuestions disabled={conv.busy}
+                onAsk={(q) => say(q, () => void run(q, { message: q }))} />
+            )}
           </div>
 
           {(live.error || mic.error) && (
@@ -406,6 +412,7 @@ export default function App() {
                 turns={conv.turns}
                 busy={conv.busy}
                 showSources={showSources}
+                movements={state.movements}
                 resolvedAlerts={new Set(state.alerts.filter((a) => a.read_at).map((a) => a.id))}
                 onConfirm={(id) => say("Yes, confirm", () => run("Yes, confirm", { intent: "confirm", args: { pending_action_id: id }, message: "Yes, confirm" }))}
                 onCancel={(id) => say("No, cancel it", () => run("No", { intent: "cancel", args: { pending_action_id: id }, message: "No" }))}
