@@ -184,7 +184,10 @@ def test_bookings_at_risk_2kg(client):
     assert alert["severity"] == "critical"
     assert "abhi sirf 20 ban paayenge (4 kam)" in alert["message"]
     assert "Delivery aa gayi toh saare booked orders ho jayenge." in alert["message"]
-    assert "URGENT" in alert["data"]["message_en"] and "all bookings are covered" in alert["data"]["message_en"]
+    en = alert["data"]["message_en"]  # the fulfilment engine's own words
+    assert "Tomorrow: only 20 of the 24 booked cupcakes can be made now (4 short)." in en
+    assert "If Lakshmi Dairy's 1 kg butter (due 6:00 PM today) arrives, all 24 booked can be made" in en
+    assert en.endswith("Has it arrived?")
 
 
 def test_alert_severity_levels(client):

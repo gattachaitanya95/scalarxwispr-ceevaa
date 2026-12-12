@@ -18,11 +18,14 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ..agent.tools import REGISTRY, ToolResult, execute
+from ..config import settings
 from ..storage.actions import current_conversation, current_turn
 from ..storage.state import Conversation
+from ..agent.time_words import detect_language, number_guide, time_guide
 from .romanize import needs_romanizing
 
 if TYPE_CHECKING:
@@ -52,6 +55,8 @@ class LiveRelay:
         self.romanize = romanize
         self.background: set[asyncio.Task] = set()
         self.turn = 0
+        self.reply_audio = bytearray()  # only kept when VOICE_DEBUG_AUDIO is on
+        self.owner_lang: str | None = None  # from the script of the owner's speech (te / hi / ta)
         self.owner_text = ""
         self.assistant_text = ""
         self.previous_assistant = ""  # Ceevaa's last finished line: context for a misheard owner caption
@@ -83,8 +88,8 @@ class LiveRelay:
 
     async def inject_alert(self, alert: dict[str, Any]) -> None:
         # The same alert can arrive from the event hub and from the browser: speak it once.
-        if alert.get("id") in self.spoken_alerts:
-            return
+        if alert.get("id") in self.spoken_alerts or alert.get("data", {}).get("told_in_reply"):
+            return  # spoken already, or the reply that made the change already said it
         self.spoken_alerts.add(alert.get("id"))
         facts = alert.get("data", {}).get("message_en") or alert.get("message", "")
         await self.send_text(f"[SYSTEM ALERT] {facts} Tell the owner now, briefly, in the language they were last using.", system=True)
@@ -109,6 +114,8 @@ class LiveRelay:
                 inline = getattr(part, "inline_data", None)
                 if inline is not None and getattr(inline, "data", None):
                     await self.send_bytes(inline.data)
+                    if settings.voice_debug_audio:
+                        self.reply_audio += inline.data
         ot = getattr(sc, "output_transcription", None)
         if ot is not None and getattr(ot, "text", None):
             self.assistant_text += ot.text
@@ -144,7 +151,11 @@ class LiveRelay:
                 current_turn.reset(turn_token)
             # Business data only (no keys or audio): lets a wrong spoken answer be traced to its tool result.
             log.info("tool %s %s -> ok=%s: %s", fc.name, args, result.ok, result.summary[:400])
-            payload: dict[str, Any] = {"ok": result.ok, "summary": result.summary}
+            # The engine, not the model, words clock times in the owner's language.
+            self.owner_lang = detect_language(self.owner_text) or self.owner_lang
+            payload: dict[str, Any] = {"ok": result.ok,
+                                       "summary": result.summary + time_guide(result.summary, self.owner_lang)
+                                       + number_guide(result.summary, self.owner_lang)}
             # Only propose_* creates a proposal; confirm/cancel results also carry the id but RESOLVE it.
             if fc.name.startswith("propose_") and "pending_action_id" in result.data:
                 payload["pending_action_id"] = result.data["pending_action_id"]
@@ -197,6 +208,9 @@ class LiveRelay:
                     task.add_done_callback(self.background.discard)
         if assistant:
             self.previous_assistant = assistant
+        if settings.voice_debug_audio and self.reply_audio:
+            save_reply_audio(self.conversation.id, self.turn, bytes(self.reply_audio), assistant)
+        self.reply_audio = bytearray()
         if owner or assistant:
             await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
         self.turn += 1
@@ -224,6 +238,25 @@ class LiveRelay:
             pass
         # Always announce it: browsers whose voice socket is gone reload the open conversation from the log.
         await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id, "captions": True})
+
+
+def save_reply_audio(conversation_id: str, turn: int, pcm: bytes, text: str) -> None:
+    """Debug only: Gemini's reply audio exactly as sent to the browser (24 kHz PCM16), newest 40 kept."""
+    import wave
+    from pathlib import Path
+
+    folder = Path(settings.database_path).parent / "voice-debug"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%H%M%S")
+    with wave.open(str(folder / f"{stamp}-{conversation_id[:8]}-t{turn}.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(pcm)
+    (folder / f"{stamp}-{conversation_id[:8]}-t{turn}.txt").write_text(text, encoding="utf8")
+    for old in sorted(folder.glob("*.wav"))[:-40]:
+        old.unlink(missing_ok=True)
+        old.with_suffix(".txt").unlink(missing_ok=True)
 
 
 def live_config(svc: "Services", system_prompt: str) -> Any:

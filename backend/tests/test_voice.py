@@ -133,7 +133,7 @@ def test_voice_stock_change_needs_confirmation_and_applies_once(relay, svc):
     run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c2")))
     run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": action_id}, "c3")))
     assert svc.repo.get_ingredient("butter").on_hand == 1200
-    assert "30 cupcakes short" in relay.session.tool_responses[1].response["result"]["summary"]
+    assert "(30 short of that)" in relay.session.tool_responses[1].response["result"]["summary"]
     assert relay.changes  # UI told to refresh after the write
 
 
@@ -282,10 +282,11 @@ def test_prompt_mirrors_any_language_but_still_guards_against_echo(svc):
     prompt = build_system_prompt(svc)
     assert "ONLY Hindi" not in prompt
     assert "any language" in prompt and "language the owner last spoke" in prompt
-    assert "EVERY number in English" in prompt
+    assert "Quantities and counts: in English words" in prompt
     assert "do NOT call tools" in prompt  # echo / noise guard is kept
     assert '"confirm karein?". Do NOT' not in prompt  # field bug: Hindi confirm in a Telugu reply
-    assert "Shortage ledu" in prompt and "owner's language" in prompt
+    assert "cheyyagalam" in prompt and "owner's language" in prompt  # one word table, not Hinglish examples
+    assert "Never say \"consume\"" in prompt
 
 
 def test_confirm_resolves_the_proposal_instead_of_creating_a_new_one(relay, svc):
@@ -312,9 +313,10 @@ def test_cancel_resolves_as_cancelled(relay):
 def test_prompt_rules_for_risk_numbers_and_english_numbers(svc):
     from app.voice.prompt import build_system_prompt
     prompt = build_system_prompt(svc)
-    assert "EVERY number in English" in prompt and "chaalees" in prompt  # named as forbidden
-    assert "typical demand for that weekday" in prompt
-    assert 'Never say "enough"' in prompt
+    assert "Quantities and counts: in English words" in prompt and "chaalees" in prompt
+    assert "Clock times are the one exception" in prompt and "padi gantalaki" in prompt  # named as forbidden
+    assert "SAY FIRST: always say all of it" in prompt and "NEXT STEP" in prompt
+    assert "Every number you say comes from a tool result" in prompt
     assert "EARLIER IN THIS CONVERSATION" not in prompt  # a fresh session has no history
 
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { SupplierDraftCard } from "./components/SupplierDraft";
-import { AlertList } from "./components/AlertInbox";
+import { AlertList, WatchList } from "./components/AlertInbox";
 import { BusinessPanel } from "./components/BusinessPanel";
 import { Composer } from "./components/Composer";
 import { ConversationList } from "./components/ConversationList";
@@ -95,6 +95,7 @@ export default function App() {
   const announce = useCallback(
     (alert: Alert) => {
       dispatch({ type: "alert", alert });
+      if (alert.data?.told_in_reply) return; // the reply that made the change already said it
       if (liveModeRef.current) return speakAlertLive.current(alert.id); // key mode: Gemini speaks it
       if (!shouldReadAlertAloud({ liveVoiceConfigured: liveModeRef.current, tabVisible: document.visibilityState === "visible" })) return;
       speech.speak(alert.message, alert.data?.speech as string | undefined);
@@ -433,7 +434,13 @@ export default function App() {
 
       <Sidebar open={sidebarOpen} tab={tab} unread={state.unread_alerts} onTab={setTab} onClose={() => setSidebarOpen(false)}>
         {tab === "overview" && <BusinessPanel state={state} />}
-        {tab === "alerts" && <AlertList alerts={state.alerts} onRead={readAlert} />}
+        {tab === "alerts" && (
+          <>
+            <WatchList commitments={state.commitments} purchases={state.purchases} risks={state.risks} />
+            <AlertList alerts={state.alerts} onRead={readAlert}
+              watching={state.commitments.some((c) => c.status === "active")} />
+          </>
+        )}
         {tab === "demo" && (
           <div className="space-y-4">
             <GuidedActions

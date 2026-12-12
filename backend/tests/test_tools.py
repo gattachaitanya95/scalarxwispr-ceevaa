@@ -52,7 +52,7 @@ def test_confirm_commits_once_and_reassesses(svc):
     assert butter(svc) == 1200
     cupcake = next(p for p in first.data["impact"]["products"] if p["product_id"] == "cupcake")
     assert (cupcake["capacity_now"], cupcake["gap_now"], cupcake["capacity_if_pending_arrives"]) == (60, 30, 110)
-    assert "30 cupcakes short" in first.summary
+    assert "a typical Wednesday sells 90 and only 60 can be made (30 short of that)" in first.summary
 
     again = execute(svc, "confirm_pending_action", {"pending_action_id": action_id})
     assert again.ok and again.data["already_committed"] is True
@@ -155,7 +155,11 @@ def _use(svc, item, quantity, unit):
 
 def test_usage_names_the_expected_delivery(svc):
     s = _use(svc, "butter", 1.2, "kg")
-    assert "you can make 60 now" in s
+    assert s.startswith("DONE: Recorded 1.2 kg of butter used. Stock is now 1.2 kg. SAY FIRST: Tomorrow: all 24 "
+                        "booked cupcakes can be made, but a typical Wednesday sells 90 and only 60 can be made "
+                        "(30 short of that). If Lakshmi Dairy's 1 kg butter (due 6:00 PM today) arrives, that is "
+                        "covered too. Short now: butter 600 g. NEXT STEP: The expected deliveries cover it. Offer "
+                        "to watch Lakshmi Dairy's 1 kg butter (due 6:00 PM today)")
     assert "Short for tomorrow's demand: butter (600 g short: needs 1.8 kg, has 1.2 kg). Every other ingredient is enough." in s
     assert "If Lakshmi Dairy's 1 kg butter delivery due 6:00 PM today (not yet received) arrives, butter is covered." in s
     assert "With the expected deliveries in, you can make 110 cupcakes." in s
@@ -204,9 +208,10 @@ def test_todays_unmade_orders_count_before_tomorrow(svc):
 def test_shortfall_for_todays_orders_is_urgent(svc):
     _order_today(svc, 50)
     s = _use(svc, "butter", 2.2, "kg")  # 200 g left, today's 50 cupcakes need 1 kg
-    assert s.startswith("Recorded 2.2 kg of butter used. Stock is now 200 g. "
-                        "URGENT: not enough for today's orders still to be made: butter 800 g short.")
-    assert "you can make 0 now" in s  # nothing left for tomorrow once today's orders are made
+    assert s.startswith("DONE: Recorded 2.2 kg of butter used. Stock is now 200 g. "
+                        "SAY FIRST: Today's orders still to be made are short: butter 800 g. "
+                        "Tomorrow: only 0 of the 24 booked cupcakes can be made now (24 short).")
+    assert "NEXT STEP: Still short even with the expected deliveries: butter 1.6 kg" in s
 
 
 def test_ready_orders_today_need_no_ingredients(svc):

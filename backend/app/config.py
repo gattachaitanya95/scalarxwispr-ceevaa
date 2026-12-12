@@ -22,6 +22,8 @@ class Settings:
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
     gemini_live_model: str = field(default_factory=lambda: _env("GEMINI_LIVE_MODEL", "gemini-3.8-live"))
     gemini_voice: str = field(default_factory=lambda: _env("GEMINI_VOICE", "Kore"))
+    # Debug: save each spoken reply's audio under <data>/voice-debug (to check the voice itself).
+    voice_debug_audio: bool = field(default_factory=lambda: _env("VOICE_DEBUG_AUDIO", "").lower() in ("1", "true", "yes"))
     # Fast text model used only to romanize the owner's Devanagari captions.
     gemini_text_model: str = field(default_factory=lambda: _env("GEMINI_TEXT_MODEL", "gemini-3.5-flash-lite"))
     google_sheet_id: str = field(default_factory=lambda: _env("GOOGLE_SHEET_ID"))

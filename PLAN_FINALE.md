@@ -486,3 +486,11 @@ entities and relationships, which is why the egg perturbation and the two-produc
   watched moves the watch, and `supplier_promised` also updates the order's expected delivery; a bare time
   falls on the delivery's own day; "07:00" is 24-hour (only a bare "6" means evening). Caption conversions
   are logged (original -> converted) to trace a wrong caption.
+
+### Structural fix before M4 (12 Dec)
+- Risk results are engine-ranked: DONE / SAY FIRST / NEXT STEP / DETAILS (`backend/app/agent/situation.py`).
+- Voice prompt rewritten: eight sections, one business-word table (Hindi / Telugu / Tamil), no Hinglish examples.
+- Off-script harness `backend/evals/` (38 conversations, 4 languages; real prompt + tools via gemini-3.8-flash):
+  `python -m evals.run [id] [--repeat N]`, `--rescore` re-checks the last replies without API calls.
+  Two full runs: 138/142 turns clean, no language mixing, no invented numbers, no write without a yes.
+- The Gemini key needs billing: the free tier allows 20 requests per model per day.

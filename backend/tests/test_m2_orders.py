@@ -104,7 +104,10 @@ def test_t14_school_at_150_instead_of_100_is_a_labelled_scenario(svc):
     before = _snapshot(svc)
     result = run(svc, "assess_fulfilment_risk", what_if_order_id="SO-SUN-001", what_if_order_quantity=150)
     assert result.data["hypothetical"] == "SO-SUN-001 at 150 instead of 100"
-    assert result.summary.startswith("WHAT-IF ONLY (SO-SUN-001 at 150 instead of 100); nothing was recorded")
+    assert result.summary.startswith("SAY FIRST: WHAT-IF ONLY (SO-SUN-001 at 150 instead of 100); nothing was "
+                                     "recorded or changed. Tomorrow: only 120 of the 174 booked cupcakes in this "
+                                     "scenario can be made now (54 short).")
+    assert "NEXT STEP: Nothing: this was only a scenario" in result.summary
     product = next(p for p in result.data["products"] if p["product_id"] == "cupcake")
     assert (product["booked"], product["demand"], product["capacity_now"]) == (174, 174, 120)
     assert _snapshot(svc) == before
@@ -341,3 +344,15 @@ def test_what_if_new_order_keeps_real_and_scenario_figures_apart(svc):
     assert "URGENT, 154 of the scenario's booked cupcakes cannot be made" in s
     product = next(p for p in result.data["products"] if p["product_id"] == "cupcake")
     assert (product["booked_actual"], product["booked"], product["demand"]) == (124, 274, 274)
+
+
+def test_what_if_all_of_an_ingredient_is_used(svc):
+    """'What if all the eggs are used?': no amount needed, nothing changes."""
+    from app.agent.tools import execute
+
+    before = svc.repo.get_ingredient("eggs").on_hand
+    result = execute(svc, "assess_fulfilment_risk", {"what_if_ingredient_id": "eggs", "what_if_use_all": True})
+    assert result.ok, result.summary
+    assert result.summary.startswith(f"SAY FIRST: WHAT-IF ONLY ({before} eggs used)")
+    assert "only 0 of the 24 booked cupcakes" in result.summary
+    assert svc.repo.get_ingredient("eggs").on_hand == before

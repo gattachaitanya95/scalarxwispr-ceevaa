@@ -15,7 +15,10 @@ from ..agent.speech import to_speech
 from ..agent.format import clock_time, ingredient_name, product_name, qty
 from ..business_data.base import BusinessDataError
 from ..business_data.models import Purchase
+from ..agent.situation import situation
+from ..domain.fulfilment import assess_fulfilment
 from ..domain.impact import assess_inventory_impact
+from .risk_watch import check_risk
 from ..storage.state import IST, Alert, Commitment
 
 if TYPE_CHECKING:
@@ -129,7 +132,10 @@ def _missed_delivery_alert(svc: "Services", commitment: Commitment, purchase: Pu
             )
         else:
             parts.append(f"Current stock still covers tomorrow's typical {product_name(repo, worst.product_id)} demand.")
-    parts.append("Has it arrived?")
+    # The facts for the voice model come from the fulfilment engine: it counts every open delivery,
+    # including a backup order, and today's unmade orders first.
+    risk = assess_fulfilment(repo, svc.clock.today(), target)
+    parts = [parts[0], situation(svc, risk).say_first, "Has it arrived?"]
     # Owner-facing text is Hindi-English; the English fact sentence is kept for the AI model.
     title, message = hinglish.missed_delivery_alert(
         repo, commitment, purchase, worst.model_dump(mode="json") if worst else None
@@ -177,10 +183,21 @@ def check_due_commitments(svc: "Services", as_of: datetime | None = None) -> Che
         svc.commitments.resolve(commitment.id, "alerted", as_of)
         if alert is not None:
             report.alerts.append(alert)
-            # Log it in the conversation that is active right now (if any), so its history replays in
-            # true order. Otherwise it waits in the inbox and opens the next conversation.
-            active = svc.conversations.latest_active(svc.clock.now_fn())
-            if active:
-                svc.messages.add(active.id, "alert", alert.message, "alert", as_of, hinglish.LANGUAGE,
-                                 [f"alert:{alert.id}"])
+    return report
+
+
+def run_monitoring(svc: "Services", as_of: datetime | None = None, told_in_reply: bool = False) -> CheckReport:
+    """Every check, after every change and clock move: delivery watches, then the risk watch."""
+    as_of = as_of or svc.clock.now()
+    report = check_due_commitments(svc, as_of)
+    report.alerts += check_risk(svc, as_of, told_in_reply=told_in_reply)
+    for alert in report.alerts:
+        if alert.data.get("told_in_reply"):
+            continue
+        # Log it in the conversation that is active right now (if any), so its history replays in
+        # true order. Otherwise it waits in the inbox and opens the next conversation.
+        active = svc.conversations.latest_active(svc.clock.now_fn())
+        if active:
+            svc.messages.add(active.id, "alert", alert.message, "alert", as_of, hinglish.LANGUAGE,
+                             [f"alert:{alert.id}"])
     return report

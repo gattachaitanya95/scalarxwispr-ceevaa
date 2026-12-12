@@ -115,6 +115,7 @@ export interface DemoState {
   purchases: Purchase[];
   movements: Movement[];
   commitments: Commitment[];
+  risks?: { item: string; short: string; target_date: string }[];
   alerts: Alert[];
   unread_alerts: number;
   supplier_draft?: SupplierDraft | null;

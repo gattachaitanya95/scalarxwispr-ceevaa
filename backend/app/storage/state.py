@@ -192,6 +192,10 @@ class Alerts:
             return None
         return _alert(self.db.one("SELECT * FROM alerts WHERE id = ?", (cur.lastrowid,)))
 
+    def get(self, alert_id: int) -> Alert | None:
+        row = self.db.one("SELECT * FROM alerts WHERE id = ?", (alert_id,))
+        return _alert(row) if row else None
+
     def list(self, unread_only: bool = False) -> list[Alert]:
         sql = "SELECT * FROM alerts" + (" WHERE read_at IS NULL" if unread_only else "") + " ORDER BY id DESC"
         return [_alert(r) for r in self.db.query(sql)]

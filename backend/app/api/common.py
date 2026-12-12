@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from ..agent.tools import ToolResult
 from ..config import settings
 from ..deps import Services
-from ..monitoring.checks import check_due_commitments
+from ..monitoring.checks import run_monitoring
 
 
 def capabilities() -> dict:
@@ -28,10 +28,13 @@ async def publish_alerts(svc: Services, alerts) -> None:
 
 
 async def after_change(svc: Services, reason: str) -> list[dict]:
-    """Run due checks right away (a receipt may satisfy a commitment) and tell browsers to refresh."""
-    for event in svc.outbox.drain():  # recorded after commit; pushed now
+    """Run every check right away (a receipt may satisfy a commitment; any change may create a shortfall)
+    and tell browsers to refresh. Changes made in a conversation already told the owner the risk in the reply."""
+    events = svc.outbox.drain()
+    for event in events:  # recorded after commit; pushed now
         await svc.hub.publish({"type": "business.event", "event": event.model_dump(mode="json")})
-    report = check_due_commitments(svc)
+    told = reason == "voice_tool" or reason.startswith("chat:") or reason == "confirmed"
+    report = run_monitoring(svc, told_in_reply=told)
     await publish_alerts(svc, report.alerts)
     await svc.hub.publish({"type": "state.changed", "reason": reason})
     return [a.model_dump(mode="json") for a in report.alerts]

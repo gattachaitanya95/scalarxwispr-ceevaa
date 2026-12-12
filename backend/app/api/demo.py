@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 from ..agent.tools import declarations
 from ..deps import Services, get_services
 from ..domain.briefing import tomorrow_outlook
-from ..monitoring.checks import check_due_commitments
+from ..agent.format import qty
+from ..monitoring.checks import run_monitoring
+from ..monitoring.risk_watch import risk_status
 from ..storage.state import IST
 from .common import capabilities, publish_alerts
 
@@ -45,6 +47,8 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
         "invoices": [i.model_dump(mode="json") for i in repo.list_invoices()],
         "supplier_draft": svc.supplier_draft,
         "commitments": [c.model_dump(mode="json") for c in svc.commitments.list()],
+        "risks": [{"item": r["ingredient_id"], "short": qty(svc.repo, r["ingredient_id"], r["short"]),
+                   "target_date": r["target_date"]} for r in risk_status(svc)],
         "alerts": [a.model_dump(mode="json") for a in alerts],
         "unread_alerts": sum(1 for a in alerts if a.read_at is None),
         "pending_actions": [a.model_dump(mode="json") for a in svc.actions.list_pending()],
@@ -88,7 +92,7 @@ async def move_clock(body: ClockRequest, svc: Services = Depends(get_services)) 
         now = svc.clock.advance(body.advance_minutes)
     else:
         raise HTTPException(422, "Provide advance_minutes or set_to")
-    report = check_due_commitments(svc, now)
+    report = run_monitoring(svc, now)
     await publish_alerts(svc, report.alerts)
     await svc.hub.publish({"type": "clock.changed", "now": now.isoformat()})
     return {"now": now.isoformat(), "check": report.model_dump(mode="json")}
@@ -103,7 +107,7 @@ async def run_checks(body: CheckRequest | None = None, svc: Services = Depends(g
     as_of = body.as_of if body and body.as_of else None
     if as_of is not None and as_of.tzinfo is None:
         as_of = as_of.replace(tzinfo=IST)
-    report = check_due_commitments(svc, as_of)
+    report = run_monitoring(svc, as_of)
     await publish_alerts(svc, report.alerts)
     if report.alerts or report.satisfied:
         await svc.hub.publish({"type": "state.changed", "reason": "checks"})

@@ -141,12 +141,14 @@ def test_t11_t12_both_receipts_clear_the_risk(story):
     first = receive(svc, "PO-501")
     p = cupcakes(svc)
     assert (butter(svc), p.capacity_now, p.gap_now) == (2200, 110, 14)  # T11
-    assert "only 110 of the 124 booked cupcakes can be made (14 short)" in first.summary
+    assert "SAY FIRST: Tomorrow: only 110 of the 124 booked cupcakes can be made now (14 short). If City Dairy's " \
+           "500 g butter (due 7:00 AM tomorrow) arrives, all 124 can be made." in first.summary
     second = receive(svc, "PO-502")
     p = cupcakes(svc)
     assert (butter(svc), p.capacity_now, p.gap_now) == (2700, 135, 0)  # T12: 11 spare
     assert p.capacity_now - p.demand == 11
-    assert "you can make 135 now. That covers the 124 booked and typical demand" in second.summary
+    assert "SAY FIRST: Tomorrow: all 124 booked cupcakes and the typical Wednesday demand of 90 can be made " \
+           "(up to 135)." in second.summary and "NEXT STEP" not in second.summary
     assert [po.status for po in svc.repo.list_purchase_orders()] == ["received", "received", "received"]
     assert count(svc, "goods_receipts") == 2
 
@@ -256,7 +258,7 @@ def test_recording_uses_the_promised_time_watches_it_and_clears_the_draft(story)
     assert "Delivery: 8:30 AM tomorrow (as the supplier promised)" in proposal.summary
     assert "Ceevaa did not contact the supplier" in proposal.summary
     done = confirm(svc, proposal)
-    assert done.summary.startswith("Recorded City Dairy's order as PO-502: 500 g butter, ₹250, due 8:30 AM tomorrow")
+    assert done.summary.startswith("DONE: Recorded City Dairy's order as PO-502: 500 g butter, ₹250, due 8:30 AM tomorrow")
     assert "Ceevaa will alert you if it is not received by 8:30 AM tomorrow" in done.summary
     watches = [c for c in svc.commitments.list() if c.purchase_id == "PO-502"]
     assert len(watches) == 1 and watches[0].deadline.hour == 8

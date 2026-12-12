@@ -31,6 +31,7 @@ from ..domain.units import normalize_quantity
 from ..storage.state import IST
 from ..monitoring.checks import check_due_commitments, create_purchase_watch
 from .format import clock_time, counted, day_name, ingredient_name, join_list, product_name, qty
+from .situation import render, situation
 
 if TYPE_CHECKING:
     from ..deps import Services
@@ -349,7 +350,7 @@ def get_pending_purchases(svc: "Services", args: PendingPurchasesArgs) -> ToolRe
         return ToolResult(summary="No open purchases.", data={"purchases": []})
     text = " ".join(
         f"{p.id}: {qty(svc.repo, p.ingredient_id, p.outstanding_g)} {ingredient_name(svc.repo, p.ingredient_id)} from {p.supplier_name}, "
-        f"expected {clock_time(p.expected_at)} on {p.expected_at.strftime('%A %d %b')} ({p.status})."
+        f"expected {clock_time(p.expected_at)} {day_name(p.expected_at.date(), svc.clock.today())} ({p.status})."
         for p in pos
     )
     return ToolResult(
@@ -369,8 +370,10 @@ def assess_inventory_impact_tool(svc: "Services", args: ImpactArgs) -> ToolResul
     ing = require_ingredient(svc, args.ingredient_id)
     target = resolve_date(svc, args.date, default_offset_days=1)
     assessment = assess_inventory_impact(svc.repo, ing.id, target)
+    risk = assess_fulfilment(svc.repo, svc.clock.today(), max(target, svc.clock.today() + timedelta(days=1)))
     return ToolResult(
-        summary=impact_summary(svc, assessment),
+        summary=risk_summary(svc, risk, lead=f"{ingredient_name(svc.repo, ing.id).capitalize()} stock is "
+                                              f"{qty(svc.repo, ing.id, ing.on_hand)}."),
         data=assessment.model_dump(mode="json") | {"at_risk": assessment.at_risk},
         source_refs=impact_refs(assessment),
     )
@@ -444,6 +447,18 @@ def fulfilment_summary(svc: "Services", risk: FulfilmentRisk) -> str:
         lines.append(f"No recipe is set up for {product_name(repo, product_id)}, so its ingredient needs are unknown "
                      "and this check leaves it out; ask the owner to add its recipe.")
     return " ".join(line for line in lines if line)
+
+
+def risk_summary(svc: "Services", risk: FulfilmentRisk, done: str | None = None, lead: str = "") -> str:
+    """DONE / SAY FIRST / NEXT STEP / DETAILS, decided by the engine (see agent/situation.py)."""
+    s = situation(svc, risk, details=fulfilment_summary(svc, risk))
+    if lead:
+        s.say_first = f"{lead} {s.say_first}"
+    return render(s, done)
+
+
+def tomorrow_risk(svc: "Services") -> FulfilmentRisk:
+    return assess_fulfilment(svc.repo, svc.clock.today(), svc.clock.today() + timedelta(days=1))
 
 
 class SalesOrdersArgs(BaseModel):
@@ -551,12 +566,15 @@ class FulfilmentArgs(BaseModel):
     what_if_extra_quantity: int | None = Field(None, gt=0, le=10000, description="What-if: units of that new order")
     what_if_ingredient_id: str | None = Field(None, description="What-if: an ingredient used")
     what_if_used_quantity: float | None = Field(None, gt=0, description="What-if: amount of that ingredient used")
+    what_if_use_all: bool | None = Field(None, description="What-if: ALL of that ingredient's stock is used "
+                                                           "(\"what if all the eggs are used\"); no amount needed")
     what_if_unit: str | None = Field(None, max_length=20, description=UNIT_HELP)
 
 
 @tool("assess_fulfilment_risk",
       "Can every order and typical demand for a day be made? Checks all ingredients across all products, "
-      "today's unmade orders first. With what_if_* fields it answers a hypothetical WITHOUT changing anything.",
+      "today's unmade orders first. With what_if_* fields it answers a hypothetical WITHOUT changing anything: "
+      "an order at another quantity, a new order, or an ingredient used (an amount, or all of it).",
       FulfilmentArgs)
 def assess_fulfilment_risk(svc: "Services", args: FulfilmentArgs) -> ToolResult:
     target = parse_day(svc, args.fulfilment_date)
@@ -573,9 +591,10 @@ def assess_fulfilment_risk(svc: "Services", args: FulfilmentArgs) -> ToolResult:
         product = require_product(svc, args.what_if_product_id)
         patch.extra_demand[product.id] = args.what_if_extra_quantity
         labels.append(f"a new order of {counted(svc.repo, product.id, args.what_if_extra_quantity)}")
-    if args.what_if_ingredient_id and args.what_if_used_quantity:
+    if args.what_if_ingredient_id and (args.what_if_used_quantity or args.what_if_use_all):
         item = require_ingredient(svc, args.what_if_ingredient_id)
-        used = normalize_quantity(svc.repo, item, args.what_if_used_quantity, args.what_if_unit)
+        used = (item.on_hand if args.what_if_use_all
+                else normalize_quantity(svc.repo, item, args.what_if_used_quantity, args.what_if_unit))
         patch.stock_delta[item.id] = -used
         labels.append(f"{qty(svc.repo, item.id, used)}" + ("" if item.base_unit == "piece"
                       else f" of {ingredient_name(svc.repo, item.id)}") + " used")
@@ -583,7 +602,7 @@ def assess_fulfilment_risk(svc: "Services", args: FulfilmentArgs) -> ToolResult:
         what_if = patch.model_copy(update={"label": join_list(labels)})
     risk = assess_fulfilment(svc.repo, svc.clock.today(), target, what_if)
     refs = ["inventory_items:*", "product_requirements:*", f"sales_orders@{target.isoformat()}", "sales_history:*"]
-    return ToolResult(summary=fulfilment_summary(svc, risk), data=risk.model_dump(mode="json") | {"at_risk": risk.at_risk},
+    return ToolResult(summary=risk_summary(svc, risk), data=risk.model_dump(mode="json") | {"at_risk": risk.at_risk},
                       source_refs=refs)
 
 
@@ -934,12 +953,14 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
             type="inventory.consumed" if action.kind == "consume_inventory" else "purchase.received",
             occurred_at=now, cause=action.id, ingredient_ids=[ingredient_id],
             purchase_ids=[action.payload["purchase_id"]] if action.kind == "record_receipt" else []))
-        # Re-run the impact assessment on fresh data (never reuse earlier numbers).
+        # Re-run the checks on fresh data (never reuse earlier numbers).
         assessment = assess_inventory_impact(svc.repo, ingredient_id, svc.clock.today() + timedelta(days=1))
+        risk = tomorrow_risk(svc)
         result = ToolResult(
-            summary=done + " " + impact_summary(svc, assessment, include_stock=False),
+            summary=risk_summary(svc, risk, done=done),
             data={"pending_action_id": action.id, "change": change,
-                  "impact": assessment.model_dump(mode="json") | {"at_risk": assessment.at_risk}},
+                  "impact": assessment.model_dump(mode="json") | {"at_risk": assessment.at_risk},
+                  "fulfilment": risk.model_dump(mode="json") | {"at_risk": risk.at_risk}},
             source_refs=[f"inventory_movements:{key}"] + impact_refs(assessment),
         )
         svc.actions.mark_committed(action.id, result.model_dump(mode="json"))
@@ -969,7 +990,7 @@ def _confirm_purchase_order(svc: "Services", action, now: datetime) -> ToolResul
             and svc.supplier_draft.get("item_id") == line.item_id:
         svc.supplier_draft = None
     return ToolResult(
-        summary=done + " " + fulfilment_summary(svc, risk),
+        summary=risk_summary(svc, risk, done=done),
         data={"pending_action_id": action.id, "change": {"kind": action.kind, "purchase_order": po.model_dump(mode="json")},
               "fulfilment": risk.model_dump(mode="json") | {"at_risk": risk.at_risk}},
         source_refs=[f"purchase_orders:{po.id}"])
@@ -1015,7 +1036,7 @@ def _confirm_order(svc: "Services", action, now: datetime) -> ToolResult:
     target = max(order.fulfilment_date, today + timedelta(days=1))
     risk = assess_fulfilment(repo, today, target)
     return ToolResult(
-        summary=done + " " + fulfilment_summary(svc, risk),
+        summary=risk_summary(svc, risk, done=done),
         data={"pending_action_id": action.id,
               "change": {"kind": action.kind, "order": order.model_dump(mode="json")},
               "fulfilment": risk.model_dump(mode="json") | {"at_risk": risk.at_risk}},

@@ -5,7 +5,7 @@ import pytest
 
 from app.agent.tools import execute
 from app.business_data.base import BusinessDataError
-from app.monitoring.checks import check_due_commitments, create_purchase_watch, resolve_deadline
+from app.monitoring.checks import check_due_commitments, create_purchase_watch, resolve_deadline, run_monitoring
 
 from .conftest import IST
 
@@ -91,9 +91,10 @@ def test_alert_is_logged_in_conversation_history(svc):
     conv = svc.conversations.create(svc.clock.now_fn())  # someone is talking right now
     consume_and_watch(svc)
     svc.clock.set(datetime(2026, 12, 8, 18, 10, tzinfo=IST))
-    alert = check_due_commitments(svc).alerts[0]
-    logged = [m for m in svc.conversations.messages(conv.id) if m["speaker"] == "alert"]
-    assert len(logged) == 1 and logged[0]["source_refs"] == [f"alert:{alert.id}"]
+    alerts = run_monitoring(svc).alerts
+    delivery = next(a for a in alerts if a.commitment_id)
+    logged = [m["source_refs"] for m in svc.conversations.messages(conv.id) if m["speaker"] == "alert"]
+    assert [f"alert:{delivery.id}"] in logged and len(logged) == len(alerts)
 
 
 def test_a_deadline_already_passed_is_refused_not_alerted_at_once(svc):
