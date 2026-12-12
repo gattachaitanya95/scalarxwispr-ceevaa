@@ -250,9 +250,8 @@ def test_only_short_ingredients_are_flagged_in_the_no_key_reply(client):
 def test_todays_shortfall_is_urgent_in_the_no_key_reply(client, svc):
     from app.agent.speech import to_speech  # noqa: F401  (speech coverage checked below)
     from .test_speech import leftover_roman
-    today = svc.clock.today().isoformat()
-    svc.db.execute("INSERT INTO orders (id, customer, product_id, quantity, order_date, fulfilment_date, channel, status) "
-                   "VALUES ('ORD-T1', 'Walk-in party', 'cupcake', 50, ?, ?, 'phone', 'confirmed')", (today, today))
+    from .conftest import add_order
+    add_order(svc, 50, svc.clock.today())
     chat(client, intent="record_consumption", args={"quantity": 2.2, "unit": "kg"})
     reply = chat(client, message="haan")["reply"]
     assert reply.startswith("Ho gaya, ab butter stock 200 g hai. Zaroori: aaj ke orders ke liye butter 800 g kam hai.")

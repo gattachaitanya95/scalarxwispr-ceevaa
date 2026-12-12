@@ -52,3 +52,16 @@ def svc(wall):
     override_services(services)
     yield services
     override_services(None)
+
+
+def add_order(svc, quantity, fulfilment_date, status="confirmed", product_id="cupcake",
+              customer="Walk-in party", order_id="SO-WAL-001"):
+    """Insert a confirmed (or other status) order directly, bypassing the confirmation flow."""
+    from decimal import Decimal
+
+    from app.business_data.models import OrderLine, SalesOrder
+    return svc.repo.create_sales_order(SalesOrder(
+        id=order_id, customer_id=None, customer_name=customer, order_date=svc.clock.today(),
+        fulfilment_date=fulfilment_date, channel="phone", status=status,
+        lines=[OrderLine(line_no=1, product_id=product_id, quantity=quantity, unit_price=Decimal(80))],
+    ), svc.clock.now())

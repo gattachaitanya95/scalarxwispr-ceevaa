@@ -25,7 +25,7 @@ LATE_START = time(16, 0)
 # Insert order respects foreign keys (parents first).
 LOAD_ORDER = (
     "settings", "products", "inventory_items", "product_requirements", "item_packs", "entity_aliases",
-    "customers", "suppliers", "supplier_items", "orders", "purchases", "sales_history",
+    "customers", "suppliers", "supplier_items", "sales_orders", "order_lines", "purchases", "sales_history",
 )
 
 
@@ -96,10 +96,15 @@ def build_rows(now: datetime, seed_dir: Path = SEED_DIR) -> dict[str, list[dict]
         {**r, "pack_size": int(r["pack_size"]), "price_per_pack": _blank_to_none(r["price_per_pack"])}
         for r in read_rows("supplier_items.csv", seed_dir)
     ]
-    t["orders"] = [
-        {**r, "quantity": int(r["quantity"]), "order_date": day(r["order_date"]).isoformat(),
-         "fulfilment_date": day(r["fulfilment_date"]).isoformat()}
-        for r in read_rows("orders.csv", seed_dir)
+    stamp = now.isoformat()
+    t["sales_orders"] = [
+        {**{k: _blank_to_none(v) for k, v in r.items()}, "order_date": day(r["order_date"]).isoformat(),
+         "fulfilment_date": day(r["fulfilment_date"]).isoformat(), "created_at": stamp, "updated_at": stamp}
+        for r in read_rows("sales_orders.csv", seed_dir)
+    ]
+    t["order_lines"] = [
+        {**r, "line_no": int(r["line_no"]), "quantity": int(r["quantity"]), "unit_price": _blank_to_none(r["unit_price"])}
+        for r in read_rows("order_lines.csv", seed_dir)
     ]
     t["purchases"] = [
         {"id": r["id"], "supplier_id": r["supplier_id"], "supplier_name": r["supplier_name"],

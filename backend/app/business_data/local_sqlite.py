@@ -13,15 +13,19 @@ from .models import (
     ItemPack,
     MovementResult,
     Order,
+    OrderLine,
     Product,
     Purchase,
     RecipeLine,
+    SalesOrder,
     SalesRecord,
     Supplier,
     SupplierItem,
 )
 
 OPEN_PURCHASE_STATUSES = ("pending", "partial")
+# Orders in the order they fall due (untimed last), then by id.
+ORDER_BY_DUE = " ORDER BY o.fulfilment_date, o.fulfilment_time IS NULL, o.fulfilment_time, o.id"
 
 
 class LocalSqliteRepository:
@@ -103,14 +107,107 @@ class LocalSqliteRepository:
         return [SupplierItem(**dict(r)) for r in rows]
 
     def list_orders(self, fulfilment_date: date | None = None, status: str | None = None) -> list[Order]:
-        sql, params = "SELECT * FROM orders WHERE 1=1", []
+        sql = ("SELECT o.id, o.customer_name AS customer, o.customer_id, l.product_id, l.quantity, l.line_no, "
+               "l.unit_price, o.order_date, o.fulfilment_date, o.fulfilment_time, o.channel, o.status "
+               "FROM sales_orders o JOIN order_lines l ON l.order_id = o.id WHERE 1=1")
+        params: list = []
         if fulfilment_date:
-            sql += " AND fulfilment_date = ?"
+            sql += " AND o.fulfilment_date = ?"
             params.append(fulfilment_date.isoformat())
         if status:
-            sql += " AND status = ?"
+            sql += " AND o.status = ?"
             params.append(status)
-        return [Order(**dict(r)) for r in self.db.query(sql + " ORDER BY id", tuple(params))]
+        return [Order(**dict(r)) for r in self.db.query(sql + ORDER_BY_DUE + ", l.line_no", tuple(params))]
+
+    def get_sales_order(self, order_id: str) -> SalesOrder | None:
+        row = self.db.one("SELECT * FROM sales_orders WHERE id = ?", (order_id,))
+        if row is None:
+            return None
+        lines = self.db.query("SELECT * FROM order_lines WHERE order_id = ? ORDER BY line_no", (order_id,))
+        header = {k: row[k] for k in row.keys() if k not in ("created_at", "updated_at")}
+        return SalesOrder(**header, lines=[OrderLine(**{k: r[k] for k in r.keys() if k != "order_id"}) for r in lines])
+
+    def list_sales_orders(
+        self, fulfilment_date: date | None = None, status: str | None = None, customer_id: str | None = None
+    ) -> list[SalesOrder]:
+        sql, params = "SELECT id FROM sales_orders WHERE 1=1", []
+        for column, value in (("fulfilment_date", fulfilment_date and fulfilment_date.isoformat()),
+                              ("status", status), ("customer_id", customer_id)):
+            if value:
+                sql += f" AND {column} = ?"
+                params.append(value)
+        rows = self.db.query(sql + ORDER_BY_DUE.replace("o.", ""), tuple(params))
+        return [o for r in rows if (o := self.get_sales_order(r["id"])) is not None]
+
+    def find_customer(self, name: str) -> Customer | None:
+        key = name.strip().lower()
+        customer_id = self.resolve_alias("customer", key)
+        row = (self.db.one("SELECT * FROM customers WHERE id = ?", (customer_id,)) if customer_id else
+               self.db.one("SELECT * FROM customers WHERE lower(name) = ? OR lower(id) = ?", (key, key)))
+        return Customer(**dict(row)) if row else None
+
+    def next_order_id(self, customer_name: str) -> str:
+        """SO-SUN-001: three letters of the customer's first word, numbered per prefix."""
+        letters = "".join(ch for ch in customer_name.split()[0] if ch.isalpha()).upper()[:3] or "ORD"
+        prefix = f"SO-{letters}-"
+        rows = self.db.query("SELECT id FROM sales_orders WHERE id LIKE ?", (prefix + "%",))
+        used = [int(r["id"][len(prefix):]) for r in rows if r["id"][len(prefix):].isdigit()]
+        return f"{prefix}{max(used, default=0) + 1:03d}"
+
+    def create_sales_order(self, order: SalesOrder, now: datetime) -> SalesOrder:
+        if not order.lines:
+            raise BusinessDataError("An order needs at least one line")
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM sales_orders WHERE id = ?", (order.id,)).fetchone():
+                raise BusinessDataError(f"Order {order.id} already exists")
+            if order.customer_id and not conn.execute(
+                    "SELECT 1 FROM customers WHERE id = ?", (order.customer_id,)).fetchone():
+                conn.execute("INSERT INTO customers (id, name) VALUES (?, ?)", (order.customer_id, order.customer_name))
+            stamp = now.isoformat()
+            conn.execute(
+                "INSERT INTO sales_orders (id, customer_id, customer_name, order_date, fulfilment_date, fulfilment_time, "
+                "channel, status, notes, source_document_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (order.id, order.customer_id, order.customer_name, order.order_date.isoformat(),
+                 order.fulfilment_date.isoformat(), order.fulfilment_time, order.channel, order.status, order.notes,
+                 order.source_document_id, stamp, stamp),
+            )
+            self._insert_lines(conn, order.id, order.lines)
+        return self.get_sales_order(order.id)  # type: ignore[return-value]
+
+    def update_sales_order(
+        self, order_id: str, now: datetime, lines: list[OrderLine] | None = None,
+        fulfilment_date: date | None = None, fulfilment_time: str | None = None, status: str | None = None,
+    ) -> SalesOrder:
+        with self.db.transaction() as conn:
+            if not conn.execute("SELECT 1 FROM sales_orders WHERE id = ?", (order_id,)).fetchone():
+                raise BusinessDataError(f"Unknown order '{order_id}'")
+            sets, params = ["updated_at = ?"], [now.isoformat()]
+            for column, value in (("fulfilment_date", fulfilment_date and fulfilment_date.isoformat()),
+                                  ("fulfilment_time", fulfilment_time), ("status", status)):
+                if value is not None:
+                    sets.append(f"{column} = ?")
+                    params.append(value)
+            conn.execute(f"UPDATE sales_orders SET {', '.join(sets)} WHERE id = ?", (*params, order_id))
+            if lines is not None:
+                conn.execute("DELETE FROM order_lines WHERE order_id = ?", (order_id,))
+                self._insert_lines(conn, order_id, lines)
+        return self.get_sales_order(order_id)  # type: ignore[return-value]
+
+    @staticmethod
+    def _insert_lines(conn, order_id: str, lines: list[OrderLine]) -> None:
+        conn.executemany(
+            "INSERT INTO order_lines (order_id, line_no, product_id, quantity, unit_price) VALUES (?,?,?,?,?)",
+            [(order_id, line.line_no, line.product_id, line.quantity,
+              None if line.unit_price is None else str(line.unit_price)) for line in lines],
+        )
+
+    def record_event(self, event_id: str, event_type: str, occurred_at: datetime, payload: str) -> bool:
+        """Stores a business event once; False if this event id was already recorded."""
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO business_events (event_id, type, occurred_at, payload) VALUES (?,?,?,?)",
+            (event_id, event_type, occurred_at.isoformat(), payload),
+        )
+        return cur.rowcount > 0
 
     def list_sales(self, product_id: str, before: date) -> list[SalesRecord]:
         rows = self.db.query(

@@ -76,7 +76,8 @@ def conversation_messages(conversation_id: str, svc: Services = Depends(get_serv
 
 
 WRITE_TOOLS = {"confirm_pending_action", "create_monitoring_commitment", "cancel_pending_action",
-               "propose_inventory_consumption", "propose_purchase_receipt"}
+               "propose_inventory_consumption", "propose_purchase_receipt", "propose_sales_order",
+               "propose_order_update", "propose_order_cancellation"}
 
 
 class ConsumeRequest(BaseModel):
@@ -104,6 +105,61 @@ async def propose_receipt(purchase_id: str, body: ReceiptRequest, svc: Services 
     result = ok_or_422(execute(svc, "propose_purchase_receipt", {"purchase_id": purchase_id} | body.model_dump()))
     await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
     return result
+
+
+@router.get("/orders")
+def list_orders(fulfilment_date: str | None = None, status: str | None = None,
+                svc: Services = Depends(get_services)) -> ToolResult:
+    return ok_or_422(execute(svc, "get_sales_orders", {"fulfilment_date": fulfilment_date, "status": status}))
+
+
+class OrderRequest(BaseModel):
+    customer: str = Field(..., max_length=80)
+    product_id: str
+    quantity: int = Field(..., gt=0, le=10000)
+    fulfilment_date: str = "tomorrow"
+    fulfilment_time: str | None = Field(None, max_length=10)
+    notes: str | None = Field(None, max_length=200)
+
+
+@router.post("/orders")
+async def propose_order(body: OrderRequest, svc: Services = Depends(get_services)) -> ToolResult:
+    """Step 1: returns a pending action. The order exists only after /api/actions/{id}/confirm."""
+    result = ok_or_422(execute(svc, "propose_sales_order", body.model_dump()))
+    await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
+    return result
+
+
+class OrderUpdateRequest(BaseModel):
+    quantity: int | None = Field(None, gt=0, le=10000)
+    fulfilment_date: str | None = None
+    fulfilment_time: str | None = Field(None, max_length=10)
+
+
+@router.post("/orders/{order_id}/update")
+async def propose_order_update(order_id: str, body: OrderUpdateRequest,
+                               svc: Services = Depends(get_services)) -> ToolResult:
+    result = ok_or_422(execute(svc, "propose_order_update", {"order_id": order_id} | body.model_dump()))
+    await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
+    return result
+
+
+@router.post("/orders/{order_id}/cancel")
+async def propose_order_cancel(order_id: str, svc: Services = Depends(get_services)) -> ToolResult:
+    result = ok_or_422(execute(svc, "propose_order_cancellation", {"order_id": order_id}))
+    await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
+    return result
+
+
+@router.get("/insights/fulfilment")
+def fulfilment_risk(
+    fulfilment_date: str | None = None, what_if_order_id: str | None = None, what_if_order_quantity: int | None = None,
+    what_if_ingredient_id: str | None = None, what_if_used_quantity: float | None = None, what_if_unit: str | None = None,
+    svc: Services = Depends(get_services),
+) -> ToolResult:
+    """Read-only: a what-if never changes data."""
+    args = {k: v for k, v in locals().items() if k != "svc" and v is not None}
+    return ok_or_422(execute(svc, "assess_fulfilment_risk", args))
 
 
 @router.post("/actions/{action_id}/confirm")

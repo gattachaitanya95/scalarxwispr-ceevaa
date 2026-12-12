@@ -1,7 +1,0 @@
-id,customer,product_id,quantity,order_date,fulfilment_date,channel,status
-ORD-0990,Rahul Verma,cake_1kg,1,2026-12-01,2026-12-02,phone,fulfilled
-ORD-1001,Priya Reddy,cake_1kg,1,2026-12-05,2026-12-08,whatsapp,fulfilled
-ORD-1002,Hitech City Office,cupcake,18,2026-12-06,2026-12-08,phone,fulfilled
-ORD-1003,Anil Kumar,cookie,40,2026-12-07,2026-12-08,walk_in,ready
-ORD-1004,Sneha's Birthday,cupcake,12,2026-12-07,2026-12-09,whatsapp,confirmed
-ORD-1005,Green Valley School,cupcake,12,2026-12-07,2026-12-09,phone,confirmed

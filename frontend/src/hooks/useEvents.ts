@@ -6,7 +6,7 @@ export type AppEvent =
   | { type: "alert.created"; alert: Alert }
   | { type: "state.changed"; reason: string }
   | { type: "clock.changed"; now: string }
-  | { type: "conversations.changed"; id: string }
+  | { type: "conversations.changed"; id: string; captions?: boolean }
   | { type: "pong" };
 
 export type LinkState = "connecting" | "open" | "reconnecting";

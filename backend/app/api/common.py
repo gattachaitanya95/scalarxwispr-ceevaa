@@ -29,6 +29,8 @@ async def publish_alerts(svc: Services, alerts) -> None:
 
 async def after_change(svc: Services, reason: str) -> list[dict]:
     """Run due checks right away (a receipt may satisfy a commitment) and tell browsers to refresh."""
+    for event in svc.outbox.drain():  # recorded after commit; pushed now
+        await svc.hub.publish({"type": "business.event", "event": event.model_dump(mode="json")})
     report = check_due_commitments(svc)
     await publish_alerts(svc, report.alerts)
     await svc.hub.publish({"type": "state.changed", "reason": reason})

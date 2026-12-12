@@ -22,7 +22,8 @@ if TYPE_CHECKING:
 
 INTENTS = (
     "ask_quantity", "briefing", "record_consumption", "confirm", "cancel", "explain_risk",
-    "track_supplier", "record_receipt", "run_check",
+    "track_supplier", "record_receipt", "run_check", "create_order", "update_order", "cancel_order",
+    "fulfilment_check", "what_if",
 )
 
 
@@ -123,6 +124,9 @@ RECEIPT = re.compile(r"\b(arrived|received|delivered|aa gaya|aa gayi|aagaya|aaga
 NEGATION = re.compile(r"\b(nahi|nahin|not|no|didn't|hasn't|ledu|raledu)\b")
 
 
+WHAT_IF = re.compile(r"\b(what if|agar|suppose|kya hoga|instead)\b")
+
+
 def detect(text: str) -> tuple[str | None, dict[str, Any]]:
     t = normalise(text).lower().strip()
     if NO.match(t):
@@ -148,6 +152,14 @@ def detect(text: str) -> tuple[str | None, dict[str, Any]]:
     if ingredient and used:
         # Stock use without an amount (often a misheard number): ask instead of guessing.
         return "ask_quantity", {"ingredient_id": ingredient, "reason": usage_reason(t)}
+    if WHAT_IF.search(t):
+        number = re.search(r"\b(\d+(?:\.\d+)?)\b", t)
+        if number:
+            if ingredient:
+                q = parse_quantity(t)
+                return "what_if", {"ingredient_id": ingredient, "quantity": q[0] if q else float(number.group(1)),
+                                   "unit": q[1] if q else None}
+            return "what_if", {"order_quantity": int(float(number.group(1)))}
     if re.search(r"\b(check|status)\b", t) and re.search(r"\b(commit|monitor|delivery|alert|supplier)", t):
         return "run_check", {}
     if re.search(r"\b(why|kyun|kyon|worry|explain|forecast|risk|booked|short)\b", t):
@@ -204,6 +216,20 @@ def _propose(turn: Turn, name: str, **call_args: Any) -> tuple[str, dict[str, An
         return hinglish.failed(result.summary), None
     text = hinglish.readback(turn.svc.repo, result.data)
     return text, _pending_payload(result, text)
+
+
+def _propose_order(turn: Turn, name: str, **call_args: Any) -> tuple[str, dict[str, Any] | None]:
+    result = turn.run(name, **{k: v for k, v in call_args.items() if v is not None})
+    if not result.ok:
+        return hinglish.failed(result.summary), None
+    text = hinglish.order_readback(turn.svc.repo, result.data, turn.svc.clock.today().isoformat())
+    return text, _pending_payload(result, text)
+
+
+def _latest_order(svc: "Services") -> str | None:
+    """The most recently created confirmed order ("what if the school orders 150 instead")."""
+    row = svc.db.one("SELECT id FROM sales_orders WHERE status = 'confirmed' ORDER BY created_at DESC, id DESC LIMIT 1")
+    return row["id"] if row else None
 
 
 def handle(
@@ -279,6 +305,27 @@ def handle(
         else:
             result = turn.run("create_monitoring_commitment", purchase_id=po, deadline=args.get("deadline"), note=text)
             reply = hinglish.commitment_created(result.data) if result.ok else hinglish.failed(result.summary)
+    elif intent == "create_order":
+        reply, pending = _propose_order(turn, "propose_sales_order", customer=args.get("customer", ""),
+                                        product_id=args.get("product_id", "cupcake"), quantity=args.get("quantity", 0),
+                                        fulfilment_date=args.get("fulfilment_date", "tomorrow"),
+                                        fulfilment_time=args.get("fulfilment_time"))
+    elif intent == "update_order":
+        reply, pending = _propose_order(turn, "propose_order_update", order_id=args.get("order_id", ""),
+                                        quantity=args.get("quantity"), fulfilment_date=args.get("fulfilment_date"))
+    elif intent == "cancel_order":
+        reply, pending = _propose_order(turn, "propose_order_cancellation", order_id=args.get("order_id", ""))
+    elif intent in ("fulfilment_check", "what_if"):
+        call: dict[str, Any] = {"fulfilment_date": args.get("fulfilment_date")}
+        if intent == "what_if" and args.get("ingredient_id"):
+            call |= {"what_if_ingredient_id": args["ingredient_id"], "what_if_used_quantity": args.get("quantity"),
+                     "what_if_unit": args.get("unit")}
+        elif intent == "what_if":
+            order_id = args.get("order_id") or _latest_order(svc)
+            if order_id:
+                call |= {"what_if_order_id": order_id, "what_if_order_quantity": args.get("order_quantity")}
+        result = turn.run("assess_fulfilment_risk", **{k: v for k, v in call.items() if v is not None})
+        reply = hinglish.fulfilment(repo, result.data) if result.ok else hinglish.failed(result.summary)
     elif intent == "run_check":
         result = turn.run("check_due_commitments")
         reply = hinglish.check_report(result.data) if result.ok else hinglish.failed(result.summary)

@@ -10,7 +10,7 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = "2"  # 2 = finale canonical model (units per item, requirements, packs, aliases)
+SCHEMA_VERSION = "3"  # 2 = finale canonical model (units, requirements, packs, aliases); 3 = sales orders + lines
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -58,11 +58,21 @@ CREATE TABLE IF NOT EXISTS supplier_items (
     pack_size INTEGER NOT NULL CHECK (pack_size > 0), price_per_pack TEXT,
     PRIMARY KEY (supplier_id, ingredient_id)
 );
-CREATE TABLE IF NOT EXISTS orders (
-    id TEXT PRIMARY KEY, customer TEXT NOT NULL, product_id TEXT NOT NULL REFERENCES products(id),
-    quantity INTEGER NOT NULL CHECK (quantity > 0), order_date TEXT NOT NULL,
-    fulfilment_date TEXT NOT NULL, channel TEXT NOT NULL,
-    status TEXT NOT NULL  -- confirmed | ready | fulfilled | cancelled
+CREATE TABLE IF NOT EXISTS sales_orders (
+    id TEXT PRIMARY KEY, customer_id TEXT REFERENCES customers(id), customer_name TEXT NOT NULL,
+    order_date TEXT NOT NULL, fulfilment_date TEXT NOT NULL, fulfilment_time TEXT,
+    channel TEXT NOT NULL,
+    status TEXT NOT NULL,  -- confirmed | ready | fulfilled | cancelled
+    notes TEXT, source_document_id TEXT, created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS order_lines (
+    order_id TEXT NOT NULL REFERENCES sales_orders(id), line_no INTEGER NOT NULL,
+    product_id TEXT NOT NULL REFERENCES products(id), quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price TEXT,  -- price snapshot at order time; NULL = unknown
+    PRIMARY KEY (order_id, line_no)
+);
+CREATE TABLE IF NOT EXISTS business_events (
+    event_id TEXT PRIMARY KEY, type TEXT NOT NULL, occurred_at TEXT NOT NULL, payload TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS purchases (
     id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL, supplier_name TEXT NOT NULL,
@@ -114,11 +124,12 @@ CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NUL
 
 # Tables restored from CSV on reset (business data + their audit log).
 BUSINESS_TABLES = (
-    "inventory_movements", "sales_history", "purchases", "orders", "supplier_items", "suppliers", "customers",
+    "business_events", "inventory_movements", "sales_history", "purchases", "order_lines", "sales_orders",
+    "supplier_items", "suppliers", "customers",
     "entity_aliases", "item_packs", "product_requirements", "inventory_items", "products", "settings",
 )
 # Prototype (schema 1) tables, dropped when an old Docker volume is opened.
-LEGACY_TABLES = ("recipes", "ingredients")
+LEGACY_TABLES = ("recipes", "ingredients", "orders")
 # Assistant state cleared on demo reset (preferences survive).
 ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages", "conversations")
 

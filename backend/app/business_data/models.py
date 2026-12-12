@@ -85,7 +85,8 @@ class SupplierItem(BaseModel):
 
 
 class Order(BaseModel):
-    id: str
+    """One order line with its order's header: the view demand calculations read."""
+    id: str  # sales order id
     customer: str
     product_id: str
     quantity: int = Field(gt=0)
@@ -93,6 +94,35 @@ class Order(BaseModel):
     fulfilment_date: date
     channel: str
     status: str  # confirmed | ready | fulfilled | cancelled
+    line_no: int = 1
+    customer_id: str | None = None
+    fulfilment_time: str | None = None
+    unit_price: Decimal | None = None
+
+
+class OrderLine(BaseModel):
+    line_no: int
+    product_id: str
+    quantity: int = Field(gt=0)
+    unit_price: Decimal | None = None  # snapshot at order time
+
+    @property
+    def total(self) -> Decimal | None:
+        return None if self.unit_price is None else self.unit_price * self.quantity
+
+
+class SalesOrder(BaseModel):
+    id: str
+    customer_id: str | None
+    customer_name: str
+    order_date: date
+    fulfilment_date: date
+    fulfilment_time: str | None = None
+    channel: str
+    status: str  # confirmed | ready | fulfilled | cancelled
+    notes: str | None = None
+    source_document_id: str | None = None
+    lines: list[OrderLine]
 
 
 class Purchase(BaseModel):

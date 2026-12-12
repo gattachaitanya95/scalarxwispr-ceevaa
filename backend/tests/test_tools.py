@@ -187,10 +187,8 @@ def test_no_shortfall_says_every_ingredient_is_enough(svc):
 
 
 def _order_today(svc, quantity, status="confirmed"):
-    today = svc.clock.today().isoformat()
-    svc.db.execute(
-        "INSERT INTO orders (id, customer, product_id, quantity, order_date, fulfilment_date, channel, status) "
-        "VALUES ('ORD-T1', 'Walk-in party', 'cupcake', ?, ?, ?, 'phone', ?)", (quantity, today, today, status))
+    from .conftest import add_order
+    add_order(svc, quantity, svc.clock.today(), status)
 
 
 def test_todays_unmade_orders_count_before_tomorrow(svc):

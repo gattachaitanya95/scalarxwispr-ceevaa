@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 from datetime import date, datetime, timedelta
 
-from ..domain.impact import demand_check
+from ..domain.fulfilment import FulfilmentRisk, assess_fulfilment
 
 LANGUAGE = "hi-en"
 STATUS = {"fulfilled": "complete", "ready": "pickup ke liye ready", "confirmed": "confirmed"}
@@ -118,9 +118,10 @@ def impact(repo: "BusinessRepository", assessment: dict[str, Any], today: str | 
     return " ".join(line for line in lines if line)
 
 
-def shortfalls(repo: "BusinessRepository", target: date, today: str, products: list[dict[str, Any]]) -> tuple[str, str]:
+def shortfalls(repo: "BusinessRepository", target: date, today: str, products: list[dict[str, Any]],
+               risk: "FulfilmentRisk | None" = None) -> tuple[str, str]:
     """Every ingredient against today's unmade orders plus the next day's demand; only short items are named."""
-    check = demand_check(repo, date.fromisoformat(today), target)
+    check = risk or assess_fulfilment(repo, date.fromisoformat(today), target)
     if not check.demand and not check.today_orders:
         return "", ""
     if not check.shortfalls:
@@ -166,10 +167,82 @@ def readback(repo: "BusinessRepository", data: dict[str, Any]) -> str:
             f"{CONFIRM_PROMPT}")
 
 
+def _day(value: str, today: str) -> str:
+    target = date.fromisoformat(value[:10])
+    delta = (target - date.fromisoformat(today)).days
+    return {0: "aaj", 1: "kal"}.get(delta, f"{target:%d %b}")
+
+
+def order_readback(repo: "BusinessRepository", data: dict[str, Any], today: str) -> str:
+    kind = data["kind"]
+    if kind == "create_order":
+        when = _day(data["fulfilment_date"], today) + (f" {data['fulfilment_time']} baje" if data.get("fulfilment_time") else "")
+        warn = f" Dhyan dijiye: {data['possible_duplicate']} mein yahi order pehle se hai." if data.get("possible_duplicate") else ""
+        new = " (naya customer)" if data.get("new_customer") else ""
+        return (f"{data['customer_name']}{new} ka {_count(repo, data['product_id'], data['quantity'])} ka order "
+                f"{when} ke liye add kar doon?{warn} {CONFIRM_PROMPT}")
+    if kind == "update_order":
+        changes = []
+        if data.get("quantity") is not None:
+            changes.append(f"quantity {data['old_quantity']} se {data['quantity']}")
+        if data.get("fulfilment_date"):
+            changes.append(f"date {_day(data['fulfilment_date'], today)}")
+        if data.get("fulfilment_time"):
+            changes.append(f"time {data['fulfilment_time']}")
+        return f"{data['order_id']} ({data['customer_name']}) mein {_and(changes)} kar doon? {CONFIRM_PROMPT}"
+    what = _and([_count(repo, line["product_id"], line["quantity"]) for line in data["lines"]])
+    return (f"{data['order_id']} ({data['customer_name']}, {what}) cancel kar doon? Jo stock use ho chuka hai "
+            f"woh wapas nahi aayega. {CONFIRM_PROMPT}")
+
+
+def fulfilment(repo: "BusinessRepository", data: dict[str, Any]) -> str:
+    """Demand vs capacity per product, then only the short ingredients (FulfilmentRisk as a dict)."""
+    risk = FulfilmentRisk.model_validate(data)
+    today = risk.today.isoformat()
+    lines = ["Sirf andaaza hai, kuch record nahi kiya." if risk.hypothetical else ""]
+    urgent, rest = shortfalls(repo, risk.target_date, today, [], risk)
+    lines.append(urgent)
+    day = _day(risk.target_date.isoformat(), today).capitalize()
+    for p in risk.products:
+        pl = _pl(repo, p.product_id)
+        typical = (f"normal {risk.target_date:%A} ko {p.typical} bikte hain (pre-orders shamil)" if p.weeks_found
+                   else "pichhli sales nahi hai")
+        if risk.hypothetical and p.booked != p.booked_actual:
+            line = (f"{day} abhi {p.booked_actual} {pl} confirmed hain; is andaaze mein kul {p.booked} ho jayenge, "
+                    f"{typical}, toh demand {p.demand} hogi. Abhi {p.capacity_now} ban sakte hain")
+        else:
+            line = (f"{day} {p.booked} {pl} confirmed hain, {typical}, toh demand {p.demand} hai. "
+                    f"Abhi {p.capacity_now} ban sakte hain")
+        if p.gap_now == 0:
+            line += ", sab cover."
+        elif not p.booked_covered:
+            line += (f": zaroori, {p.booked - p.capacity_now} {pl} nahi ban paayenge." if risk.hypothetical
+                     else f": zaroori, {p.booked - p.capacity_now} confirmed {pl} nahi ban paayenge.")
+        else:
+            line += f", {p.gap_now} kam."
+        lines.append(line)
+    if risk.shortfalls:
+        lines.append(rest)
+    for product_id in risk.needs_config:
+        lines.append(f"{product_name(repo, product_id).capitalize()} ki recipe set nahi hai, isliye uska hisaab nahi lagaya.")
+    return " ".join(line for line in lines if line)
+
+
 def confirmed(repo: "BusinessRepository", data: dict[str, Any]) -> str:
     if data.get("already_committed"):
         return "Yeh pehle hi record ho chuka hai, dobara kuch nahi badla."
     change = data["change"]
+    if change["kind"] in ("create_order", "update_order", "cancel_order"):
+        order = change["order"]
+        today = data["fulfilment"]["today"]
+        what = _and([_count(repo, line["product_id"], line["quantity"]) for line in order["lines"]])
+        head = {
+            "create_order": f"Ho gaya, {order['customer_name']} ka {what} ka order add kiya ({order['id']}), "
+                            f"{_day(order['fulfilment_date'], today)} ke liye.",
+            "update_order": f"Ho gaya, {order['id']} ab {what} ka hai, {_day(order['fulfilment_date'], today)} ke liye.",
+            "cancel_order": f"Ho gaya, {order['id']} cancel kar diya. Jo stock use hua woh use hi rahega.",
+        }[change["kind"]]
+        return f"{head} {fulfilment(repo, data['fulfilment'])}".strip()
     item_id = change["ingredient_id"]
     item = ingredient_name(repo, item_id)
     if change["kind"] == "record_receipt":

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from .domain.events import Outbox
 from .business_data.base import BusinessRepository
 from .business_data.local_sqlite import LocalSqliteRepository
 from .config import settings
@@ -30,6 +31,7 @@ class Services:
     messages: Messages
     conversations: Conversations
     hub: EventHub = field(default_factory=EventHub)
+    outbox: Outbox = field(default_factory=Outbox)  # business events committed but not yet pushed
 
     def resolve_conversation(self, requested_id: str | None) -> tuple[Conversation, bool]:
         """Continue the requested conversation (even an old one: that's resume) or start a new one.

@@ -29,6 +29,8 @@ export interface Order {
   fulfilment_date: string;
   channel: string;
   status: string;
+  fulfilment_time?: string | null;
+  unit_price?: string | null;
 }
 
 export interface Purchase {

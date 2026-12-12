@@ -19,8 +19,11 @@ STATUS_WORDS = {"fulfilled": "completed", "ready": "ready for collection", "conf
 from ..domain.briefing import build_briefing
 from ..domain.capacity import ingredient_requirements, plain_number, production_capacity
 from ..domain.forecast import weekday_baseline
-from ..domain.impact import ImpactAssessment, assess_inventory_impact, demand_check
+from ..domain.fulfilment import FulfilmentRisk, Hypothetical, assess_fulfilment
+from ..domain.impact import ImpactAssessment, assess_inventory_impact
 from ..domain.inventory import record_consumption
+from ..domain import orders as orders_service
+from ..domain.events import BusinessEvent, record as record_event
 from ..domain.units import normalize_quantity
 from ..monitoring.checks import check_due_commitments, create_purchase_watch
 from .format import clock_time, counted, day_name, ingredient_name, join_list, product_name, qty
@@ -134,11 +137,11 @@ def deliveries_phrase(svc: "Services", purchases: list[Any]) -> str:
     ])
 
 
-def shortfall_summary(svc: "Services", target: date) -> tuple[str, str]:
+def shortfall_summary(svc: "Services", target: date, risk: FulfilmentRisk | None = None) -> tuple[str, str]:
     """(urgent line for today's orders, the rest): every ingredient against today's unmade orders plus the
     next day's demand; only short items are named."""
     repo = svc.repo
-    check = demand_check(repo, svc.clock.today(), target)
+    check = risk or assess_fulfilment(repo, svc.clock.today(), target)
     if not check.demand and not check.today_orders:
         return "", ""
     day = day_name(target, svc.clock.today())
@@ -341,7 +344,7 @@ def get_pending_purchases(svc: "Services", args: PendingPurchasesArgs) -> ToolRe
         return ToolResult(summary="No open purchases.", data={"purchases": []})
     text = " ".join(
         f"{p.id}: {qty(svc.repo, p.ingredient_id, p.outstanding_g)} {ingredient_name(svc.repo, p.ingredient_id)} from {p.supplier_name}, "
-        f"expected {clock_time(p.expected_at)} on {p.expected_at.strftime('%a %d %b')} ({p.status})."
+        f"expected {clock_time(p.expected_at)} on {p.expected_at.strftime('%A %d %b')} ({p.status})."
         for p in pos
     )
     return ToolResult(
@@ -378,6 +381,228 @@ class ProposeConsumptionArgs(BaseModel):
 
 ASK_OWNER = ("Proposed, NOT recorded yet. In the owner's language, read back the item and amount below and "
              "ask them to confirm. Facts:")
+
+
+def parse_day(svc: "Services", value: str | None, default: date | None = None) -> date:
+    """'today' / 'tomorrow' / a weekday name / YYYY-MM-DD -> a date (business clock)."""
+    today = svc.clock.today()
+    if not value:
+        return default or today + timedelta(days=1)
+    text = value.strip().lower()
+    if text in ("today", "aaj", "ivvala", "indru"):
+        return today
+    if text in ("tomorrow", "kal", "repu", "naalai"):
+        return today + timedelta(days=1)
+    names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    if text in names:
+        return today + timedelta(days=(names.index(text) - today.weekday()) % 7 or 7)
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        raise BusinessDataError(f"Could not read the date '{value}'. Use today, tomorrow, a weekday or YYYY-MM-DD.")
+
+
+def fulfilment_summary(svc: "Services", risk: FulfilmentRisk) -> str:
+    """Facts for the voice model: demand vs capacity per product, then the ingredient shortfalls."""
+    repo = svc.repo
+    day = day_name(risk.target_date, svc.clock.today())
+    lines: list[str] = []
+    if risk.hypothetical:
+        lines.append(f"WHAT-IF ONLY ({risk.hypothetical}); nothing was recorded or changed.")
+    urgent, shortfalls = shortfall_summary(svc, risk.target_date, risk)
+    lines.append(urgent)
+    for p in risk.products:
+        pl = product_name(repo, p.product_id, plural=True)
+        typical = (f"typical {risk.target_date:%A} sales {p.typical} (already include pre-orders)"
+                   if p.weeks_found else "no sales history")
+        limit = f" (the limit is {ingredient_name(repo, p.binding_ingredient)})" if p.binding_ingredient else ""
+        if risk.hypothetical and p.booked != p.booked_actual:
+            # Keep the real and the scenario figures apart: the scenario number is NOT already booked.
+            line = (f"{day.capitalize()}, {pl}: {p.booked_actual} confirmed now (real). In this scenario {p.booked} "
+                    f"would be booked in total (already including the scenario change; do not add it again), "
+                    f"{typical}, so scenario demand is {p.demand}. You can make {p.capacity_now} now{limit}")
+        else:
+            line = (f"{day.capitalize()}, {pl}: {p.booked} confirmed, {typical}, so demand is {p.demand}. "
+                    f"You can make {p.capacity_now} now{limit}")
+        if p.gap_now == 0:
+            line += ", which covers it."
+        elif not p.booked_covered:
+            whose = "the scenario's booked" if risk.hypothetical else "the confirmed"
+            line += f": URGENT, {p.booked - p.capacity_now} of {whose} {pl} cannot be made."
+            if p.gap_now > p.booked - p.capacity_now:
+                line = line[:-1] + f", {p.gap_now} short of demand in all."
+        else:
+            line += f": {p.gap_now} short."
+        lines.append(line)
+    lines.append(shortfalls)
+    for product_id in risk.needs_config:
+        lines.append(f"No recipe is set up for {product_name(repo, product_id)}, so its ingredient needs are unknown "
+                     "and this check leaves it out; ask the owner to add its recipe.")
+    return " ".join(line for line in lines if line)
+
+
+class SalesOrdersArgs(BaseModel):
+    fulfilment_date: str | None = Field(None, description="today, tomorrow, a weekday or YYYY-MM-DD. Default: all open")
+    status: Literal["confirmed", "ready", "fulfilled", "cancelled"] | None = Field(None, description="Filter by status")
+
+
+@tool("get_sales_orders", "Customer orders with their lines, due date and time, status and price.", SalesOrdersArgs)
+def get_sales_orders(svc: "Services", args: SalesOrdersArgs) -> ToolResult:
+    day = parse_day(svc, args.fulfilment_date) if args.fulfilment_date else None
+    orders = svc.repo.list_sales_orders(fulfilment_date=day, status=args.status)
+    if day is None and args.status is None:
+        orders = [o for o in orders if o.status == "confirmed"]
+    if not orders:
+        return ToolResult(summary="No matching orders.", data={"orders": []})
+    parts = [f"{o.id}: {join_list([counted(svc.repo, line.product_id, line.quantity) for line in o.lines])} for "
+             f"{o.customer_name}, due {day_name(o.fulfilment_date, svc.clock.today())}"
+             + (f" at {o.fulfilment_time}" if o.fulfilment_time else "") + f" ({STATUS_WORDS.get(o.status, o.status)})"
+             for o in orders]
+    return ToolResult(summary="; ".join(parts) + ".", data={"orders": [o.model_dump(mode="json") for o in orders]},
+                      source_refs=[f"sales_orders:{o.id}" for o in orders])
+
+
+class ProposeOrderArgs(BaseModel):
+    customer: str = Field(..., max_length=80, description="Customer name as the owner said it")
+    product_id: str = Field(..., description="Product id or name, e.g. cupcake")
+    quantity: int = Field(..., gt=0, le=10000)
+    fulfilment_date: str = Field(..., description="today, tomorrow, a weekday or YYYY-MM-DD")
+    fulfilment_time: str | None = Field(None, max_length=10, description="HH:MM, 24-hour, if given")
+    notes: str | None = Field(None, max_length=200)
+
+
+@tool("propose_sales_order",
+      "Step 1 of adding a customer order. Returns a pending_action_id; confirm only after the owner says yes.",
+      ProposeOrderArgs, writes=True)
+def propose_sales_order(svc: "Services", args: ProposeOrderArgs) -> ToolResult:
+    product = require_product(svc, args.product_id)
+    payload = orders_service.propose_create(
+        svc.repo, svc.clock.today(), args.customer, product.id, args.quantity,
+        parse_day(svc, args.fulfilment_date), args.fulfilment_time, notes=args.notes)
+    due = day_name(date.fromisoformat(payload["fulfilment_date"]), svc.clock.today())
+    what = counted(svc.repo, product.id, args.quantity)
+    readback = f"Add an order: {what} for {payload['customer_name']}, due {due}?"
+    action = svc.actions.propose("create_order", payload, readback)
+    facts = [f"Customer: {payload['customer_name']}" + (" (new customer)" if payload["new_customer"] else ""),
+             f"Order: {what}", f"Due: {due}" + (f" at {args.fulfilment_time}" if args.fulfilment_time else "")]
+    if payload["possible_duplicate"]:
+        facts.append(f"WARNING: {payload['possible_duplicate']} already has the same order; ask if this is a repeat")
+    return ToolResult(summary=f"{ASK_OWNER} " + ". ".join(facts) + ".",
+                      data={"pending_action_id": action.id, "readback": readback, "kind": "create_order",
+                            "expires_at": action.expires_at.isoformat()} | payload)
+
+
+class ProposeOrderUpdateArgs(BaseModel):
+    order_id: str = Field(..., description="Order id, e.g. SO-SUN-001")
+    quantity: int | None = Field(None, gt=0, le=10000, description="New total quantity")
+    fulfilment_date: str | None = Field(None, description="New due date: today, tomorrow, a weekday or YYYY-MM-DD")
+    fulfilment_time: str | None = Field(None, max_length=10, description="New due time, HH:MM")
+
+
+@tool("propose_order_update",
+      "Step 1 of changing a confirmed order's quantity, date or time. Confirm only after the owner says yes.",
+      ProposeOrderUpdateArgs, writes=True)
+def propose_order_update(svc: "Services", args: ProposeOrderUpdateArgs) -> ToolResult:
+    payload = orders_service.propose_update(
+        svc.repo, svc.clock.today(), args.order_id, args.quantity,
+        parse_day(svc, args.fulfilment_date) if args.fulfilment_date else None, args.fulfilment_time)
+    changes = []
+    if payload["quantity"] is not None:
+        changes.append(f"quantity {payload['old_quantity']} to {payload['quantity']}")
+    if payload["fulfilment_date"]:
+        changes.append(f"due date to {day_name(date.fromisoformat(payload['fulfilment_date']), svc.clock.today())}")
+    if payload["fulfilment_time"]:
+        changes.append(f"due time to {payload['fulfilment_time']}")
+    readback = f"Change {payload['order_id']} ({payload['customer_name']}): {join_list(changes)}?"
+    action = svc.actions.propose("update_order", payload, readback)
+    return ToolResult(summary=f"{ASK_OWNER} Order {payload['order_id']} for {payload['customer_name']}. "
+                              f"Change: {join_list(changes)}.",
+                      data={"pending_action_id": action.id, "readback": readback, "kind": "update_order",
+                            "expires_at": action.expires_at.isoformat()} | payload)
+
+
+class ProposeOrderCancelArgs(BaseModel):
+    order_id: str = Field(..., description="Order id, e.g. SO-SUN-001")
+
+
+@tool("propose_order_cancellation",
+      "Step 1 of cancelling a confirmed order. Stock already used is not given back. Confirm only after a yes.",
+      ProposeOrderCancelArgs, writes=True)
+def propose_order_cancellation(svc: "Services", args: ProposeOrderCancelArgs) -> ToolResult:
+    payload = orders_service.propose_cancel(svc.repo, args.order_id)
+    what = join_list([counted(svc.repo, line["product_id"], line["quantity"]) for line in payload["lines"]])
+    readback = f"Cancel {payload['order_id']}: {what} for {payload['customer_name']}?"
+    action = svc.actions.propose("cancel_order", payload, readback)
+    return ToolResult(summary=f"{ASK_OWNER} Cancel order {payload['order_id']}: {what} for {payload['customer_name']}.",
+                      data={"pending_action_id": action.id, "readback": readback, "kind": "cancel_order",
+                            "expires_at": action.expires_at.isoformat()} | payload)
+
+
+class FulfilmentArgs(BaseModel):
+    fulfilment_date: str | None = Field(None, description="Day to check: tomorrow (default), today, a weekday or YYYY-MM-DD")
+    what_if_order_id: str | None = Field(None, description="What-if: an existing order whose quantity changes")
+    what_if_order_quantity: int | None = Field(None, gt=0, le=10000, description="What-if: that order's new quantity")
+    what_if_product_id: str | None = Field(None, description="What-if: a new order for this product")
+    what_if_extra_quantity: int | None = Field(None, gt=0, le=10000, description="What-if: units of that new order")
+    what_if_ingredient_id: str | None = Field(None, description="What-if: an ingredient used")
+    what_if_used_quantity: float | None = Field(None, gt=0, description="What-if: amount of that ingredient used")
+    what_if_unit: str | None = Field(None, max_length=20, description=UNIT_HELP)
+
+
+@tool("assess_fulfilment_risk",
+      "Can every order and typical demand for a day be made? Checks all ingredients across all products, "
+      "today's unmade orders first. With what_if_* fields it answers a hypothetical WITHOUT changing anything.",
+      FulfilmentArgs)
+def assess_fulfilment_risk(svc: "Services", args: FulfilmentArgs) -> ToolResult:
+    target = parse_day(svc, args.fulfilment_date)
+    what_if: Hypothetical | None = None
+    labels: list[str] = []
+    patch = Hypothetical(label="")
+    if args.what_if_order_id and args.what_if_order_quantity:
+        order = svc.repo.get_sales_order(args.what_if_order_id.strip().upper())
+        if order is None:
+            raise BusinessDataError(f"Unknown order '{args.what_if_order_id}'")
+        patch.order_quantity[order.id] = args.what_if_order_quantity
+        labels.append(f"{order.id} at {args.what_if_order_quantity} instead of {order.lines[0].quantity}")
+    if args.what_if_product_id and args.what_if_extra_quantity:
+        product = require_product(svc, args.what_if_product_id)
+        patch.extra_demand[product.id] = args.what_if_extra_quantity
+        labels.append(f"a new order of {counted(svc.repo, product.id, args.what_if_extra_quantity)}")
+    if args.what_if_ingredient_id and args.what_if_used_quantity:
+        item = require_ingredient(svc, args.what_if_ingredient_id)
+        used = normalize_quantity(svc.repo, item, args.what_if_used_quantity, args.what_if_unit)
+        patch.stock_delta[item.id] = -used
+        labels.append(f"{qty(svc.repo, item.id, used)}" + ("" if item.base_unit == "piece"
+                      else f" of {ingredient_name(svc.repo, item.id)}") + " used")
+    if labels:
+        what_if = patch.model_copy(update={"label": join_list(labels)})
+    risk = assess_fulfilment(svc.repo, svc.clock.today(), target, what_if)
+    refs = ["inventory_items:*", "product_requirements:*", f"sales_orders@{target.isoformat()}", "sales_history:*"]
+    return ToolResult(summary=fulfilment_summary(svc, risk), data=risk.model_dump(mode="json") | {"at_risk": risk.at_risk},
+                      source_refs=refs)
+
+
+class TrendArgs(BaseModel):
+    product_id: str = Field(..., description="Product id, e.g. cupcake")
+    days: int = Field(10, ge=2, le=60, description="How many recent days")
+
+
+@tool("get_recent_sales_trend", "Daily total sales over the last N days, with the average.", TrendArgs)
+def get_recent_sales_trend(svc: "Services", args: TrendArgs) -> ToolResult:
+    product = require_product(svc, args.product_id)
+    today = svc.clock.today()
+    start = today - timedelta(days=args.days)
+    records = sorted((r for r in svc.repo.list_sales(product.id, before=today) if r.date >= start), key=lambda r: r.date)
+    if not records:
+        return ToolResult(summary=f"No {product_name(svc.repo, product.id)} sales recorded in the last {args.days} days.")
+    mean = sum(r.quantity for r in records) / len(records)
+    values = ", ".join(f"{r.date:%A %d %b} {r.quantity}" for r in records)
+    return ToolResult(
+        summary=(f"{product_name(svc.repo, product.id).capitalize()} sales over the last {len(records)} days: {values}. "
+                 f"Average {mean:g} a day."),
+        data={"product_id": product.id, "days": [r.model_dump(mode="json") for r in records], "mean": mean},
+        source_refs=[f"sales_history:{product.id}@last{len(records)}d"],
+    )
 
 
 @tool(
@@ -473,6 +698,10 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
 
         now = svc.clock.now()
         key = f"action:{action.id}"
+        if action.kind in ORDER_KINDS:
+            result = _confirm_order(svc, action, now)
+            svc.actions.mark_committed(action.id, result.model_dump(mode="json"))
+            return result
         if action.kind == "consume_inventory":
             p = action.payload
             consumed = record_consumption(svc.repo, p["ingredient_id"], p["amount"], p["reason"], action.id, key, now)
@@ -495,6 +724,10 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
         else:
             raise BusinessDataError(f"Unsupported action kind '{action.kind}'")
 
+        record_event(svc.repo, svc.outbox, BusinessEvent(
+            type="inventory.consumed" if action.kind == "consume_inventory" else "purchase.received",
+            occurred_at=now, cause=action.id, ingredient_ids=[ingredient_id],
+            purchase_ids=[action.payload["purchase_id"]] if action.kind == "record_receipt" else []))
         # Re-run the impact assessment on fresh data (never reuse earlier numbers).
         assessment = assess_inventory_impact(svc.repo, ingredient_id, svc.clock.today() + timedelta(days=1))
         result = ToolResult(
@@ -505,6 +738,42 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
         )
         svc.actions.mark_committed(action.id, result.model_dump(mode="json"))
         return result
+
+
+ORDER_KINDS = ("create_order", "update_order", "cancel_order")
+
+
+def _confirm_order(svc: "Services", action, now: datetime) -> ToolResult:
+    """Apply a confirmed order change, record its event after the commit, then re-check fulfilment."""
+    repo, today, p = svc.repo, svc.clock.today(), action.payload
+    if action.kind == "create_order":
+        order = orders_service.apply_create(repo, p, now)
+        done = (f"Added order {order.id}: {join_list([counted(repo, l.product_id, l.quantity) for l in order.lines])} "
+                f"for {order.customer_name}, due {day_name(order.fulfilment_date, today)}.")
+        event_type, dates = "order.created", [order.fulfilment_date]
+    elif action.kind == "update_order":
+        order = orders_service.apply_update(repo, p, now)
+        done = f"Updated order {order.id}: now {counted(repo, order.lines[0].product_id, order.lines[0].quantity)}, " \
+               f"due {day_name(order.fulfilment_date, today)}."
+        event_type = "order.updated"
+        dates = sorted({date.fromisoformat(p["old_fulfilment_date"]), order.fulfilment_date})
+    else:
+        order = orders_service.apply_cancel(repo, p, now)
+        done = (f"Cancelled order {order.id} for {order.customer_name}. Its demand is removed; "
+                "stock already used stays used.")
+        event_type, dates = "order.cancelled", [order.fulfilment_date]
+    record_event(repo, svc.outbox, BusinessEvent(
+        type=event_type, occurred_at=now, cause=action.id, order_ids=[order.id],
+        product_ids=sorted({l.product_id for l in order.lines}), dates=dates))
+    target = max(order.fulfilment_date, today + timedelta(days=1))
+    risk = assess_fulfilment(repo, today, target)
+    return ToolResult(
+        summary=done + " " + fulfilment_summary(svc, risk),
+        data={"pending_action_id": action.id,
+              "change": {"kind": action.kind, "order": order.model_dump(mode="json")},
+              "fulfilment": risk.model_dump(mode="json") | {"at_risk": risk.at_risk}},
+        source_refs=[f"sales_orders:{order.id}"],
+    )
 
 
 class CancelArgs(BaseModel):

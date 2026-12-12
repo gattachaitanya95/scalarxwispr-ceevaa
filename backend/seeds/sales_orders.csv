@@ -1,0 +1,7 @@
+id,customer_id,customer_name,order_date,fulfilment_date,fulfilment_time,channel,status,notes
+SO-RAH-001,CUS-RAHUL,Rahul Verma,2026-12-01,2026-12-02,,phone,fulfilled,
+SO-PRI-001,CUS-PRIYA,Priya Reddy,2026-12-05,2026-12-08,09:00,whatsapp,fulfilled,
+SO-HIT-001,CUS-HITECH,Hitech City Office,2026-12-06,2026-12-08,10:00,phone,fulfilled,
+SO-ANI-001,CUS-ANIL,Anil Kumar,2026-12-07,2026-12-08,17:00,walk_in,ready,
+SO-SNE-001,CUS-SNEHA,Sneha's Birthday,2026-12-07,2026-12-09,10:00,whatsapp,confirmed,
+SO-GRE-001,CUS-GREENVALLEY,Green Valley School,2026-12-07,2026-12-09,11:00,phone,confirmed,

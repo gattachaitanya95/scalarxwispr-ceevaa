@@ -27,7 +27,7 @@ WORDS: dict[str, str] = {
     "paaya": "पाया", "sahi": "सही", "baat": "बात", "hisaab": "हिसाब", "jismein": "जिसमें", "shamil": "शामिल",
     "isi": "इसी", "aa": "आ", "shayad": "शायद", "kharidne": "ख़रीदने", "na": "न", "pade": "पड़े",
     "karti": "करती", "karta": "करता", "milega": "मिलेगा", "kya": "क्या", "intezaam": "इंतज़ाम",
-    "karna": "करना", "padega": "पड़ेगा", "kami": "कमी", "baaki": "बाकी", "sab": "सब", "kaafi": "काफ़ी", "aane": "आने", "wali": "वाली", "sakenge": "सकेंगे", "jaye": "जाए", "banenge": "बनेंगे", "poore": "पूरे", "honge": "होंगे", "saare": "सारे", "hogi": "होगी",
+    "karna": "करना", "padega": "पड़ेगा", "kami": "कमी", "baaki": "बाकी", "sab": "सब", "kaafi": "काफ़ी", "aane": "आने", "wali": "वाली", "sakenge": "सकेंगे", "jaye": "जाए", "banenge": "बनेंगे", "baje": "बजे", "is": "इस", "andaaze": "अंदाज़े", "kul": "कुल", "customer": "कस्टमर", "naya": "नया", "pre-orders": "प्री-ऑर्डर्स", "aayega": "आएगा", "andaaza": "अंदाज़ा", "date": "डेट", "lagaya": "लगाया", "quantity": "क्वांटिटी", "rahega": "रहेगा", "recipe": "रेसिपी", "sales": "सेल्स", "set": "सेट", "uska": "उसका", "wapas": "वापस", "woh": "वो", "pichhli": "पिछली", "isliye": "इसलिए", "hisaab": "हिसाब", "shamil": "शामिल", "poore": "पूरे", "honge": "होंगे", "saare": "सारे", "hogi": "होगी",
     "aayi": "आई", "chal": "चल", "par": "पर", "neeche": "नीचे", "badhegi": "बढ़ेगी", "samajhna": "समझना",
     "jo": "जो", "ye": "ये", "wala": "वाला", "aaya": "आया", "lagbhag": "लगभग", "kitna": "कितना", "jaise": "जैसे", "boliye": "बोलिए", "kilo": "किलो", "gram": "ग्राम",
     "expire": "एक्सपायर", "karenge": "करेंगे", "samajh": "समझ", "business": "बिज़नेस", "update": "अपडेट", "aise": "ऐसे", "chahiye": "चाहिए", "hone": "होने", "ya": "या",
@@ -62,6 +62,8 @@ _TIME = re.compile(r"\b(\d{1,2}):(\d{2})\s*(AM|PM)\b")
 _QTY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|g|ml|litres|litre)\b")
 _UNIT_SPEECH = {"kg": "किलो", "g": "ग्राम", "ml": "एम एल", "litre": "लीटर", "litres": "लीटर"}
 _PO = re.compile(r"\bPO-(\d+)\b")
+_SO = re.compile(r"\bSO-([A-Z]{1,4})-(\d+)\b")  # sales order ids: letters, then digits one by one
+_LETTERS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "ए बी सी डी ई एफ़ जी एच आई जे के एल एम एन ओ पी क्यू आर एस टी यू वी डब्ल्यू एक्स वाई ज़ेड".split()))
 _WORD = re.compile(r"[A-Za-z][A-Za-z'-]*[A-Za-z]|[A-Za-z]")
 
 
@@ -117,6 +119,8 @@ def to_speech(text: str) -> str:
     out = _QTY.sub(lambda m: f"{m.group(1)} {_UNIT_SPEECH[m.group(2)]}", out)
     # Order numbers are read digit by digit ("PO five zero one").
     out = _PO.sub(lambda m: "पी ओ " + " ".join(_ONES[int(d)] for d in m.group(1)), out)
+    out = _SO.sub(lambda m: "एस ओ " + " ".join(_LETTERS[c] for c in m.group(1)) + " "
+                  + " ".join(_ONES[int(d)] for d in m.group(2)), out)
     out = _WORD.sub(_word, out)
     out = _NUMBER.sub(lambda m: spoken_number(m.group(0)), out)
     return out.replace(". ", "। ").rstrip(".") + ("।" if out.rstrip().endswith(".") else "")

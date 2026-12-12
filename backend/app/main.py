@@ -16,6 +16,15 @@ from .config import settings
 from .deps import get_services
 from .monitoring.checks import check_due_commitments
 
+# App loggers ("ceevaa.*") at INFO on stdout, so `docker compose logs backend` shows voice tool calls.
+_app_log = logging.getLogger("ceevaa")
+if not _app_log.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    _app_log.addHandler(_handler)
+    _app_log.setLevel(logging.INFO)
+    _app_log.propagate = False
+
 log = logging.getLogger("ceevaa")
 CHECK_INTERVAL_SECONDS = float(os.environ.get("CHECK_INTERVAL_SECONDS", "5"))
 

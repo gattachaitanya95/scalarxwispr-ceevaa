@@ -140,6 +140,8 @@ class LiveRelay:
                     result = execute(self.svc, fc.name, args)
             finally:
                 current_conversation.reset(token)
+            # Business data only (no keys or audio): lets a wrong spoken answer be traced to its tool result.
+            log.info("tool %s %s -> ok=%s: %s", fc.name, args, result.ok, result.summary[:400])
             payload: dict[str, Any] = {"ok": result.ok, "summary": result.summary}
             # Only propose_* creates a proposal; confirm/cancel results also carry the id but RESOLVE it.
             if fc.name.startswith("propose_") and "pending_action_id" in result.data:
@@ -217,8 +219,9 @@ class LiveRelay:
         try:
             await self.send_json({"type": "transcript", "role": role, "text": roman, "final": True, "turn": turn})
         except Exception:  # the session closed meanwhile; the saved log already has the Roman text
-            return
-        await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
+            pass
+        # Always announce it: browsers whose voice socket is gone reload the open conversation from the log.
+        await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id, "captions": True})
 
 
 def live_config(svc: "Services", system_prompt: str) -> Any:

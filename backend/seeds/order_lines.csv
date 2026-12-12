@@ -1,0 +1,7 @@
+order_id,line_no,product_id,quantity,unit_price
+SO-RAH-001,1,cake_1kg,1,900
+SO-PRI-001,1,cake_1kg,1,900
+SO-HIT-001,1,cupcake,18,80
+SO-ANI-001,1,cookie,40,15
+SO-SNE-001,1,cupcake,12,80
+SO-GRE-001,1,cupcake,12,80

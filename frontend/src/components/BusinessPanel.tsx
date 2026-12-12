@@ -155,7 +155,7 @@ export function BusinessPanel({ state }: { state: DemoState }) {
         <ul className="divide-y divide-line text-sm">
           {state.orders_today.map((o) => (
             <li key={o.id} className="flex items-center justify-between gap-2 py-1.5">
-              <span className="min-w-0 truncate">{o.customer}</span>
+              <span className="min-w-0">{o.customer}</span>
               <span className="flex shrink-0 items-center gap-2">
                 <span className="tabular-nums text-muted">
                   {o.quantity} × {productName(state, o.product_id).toLowerCase()}
@@ -168,6 +168,27 @@ export function BusinessPanel({ state }: { state: DemoState }) {
           ))}
         </ul>
       </section>
+
+      {state.orders_tomorrow.length > 0 && (
+        <section className="card p-4">
+          <div className="label mb-2">
+            Tomorrow's orders · {state.orders_tomorrow.reduce((n, o) => n + o.quantity, 0)} items confirmed
+          </div>
+          <ul className="divide-y divide-line text-sm">
+            {state.orders_tomorrow.map((o) => (
+              <li key={`${o.id}-${o.product_id}`} className="flex items-start justify-between gap-3 py-1.5">
+                <span className="min-w-0">
+                  <span className="block">{o.customer}</span>
+                  <span className="block text-[11px] text-muted">{o.id}{o.fulfilment_time ? ` · ${o.fulfilment_time}` : ""}</span>
+                </span>
+                <span className="text-right tabular-nums text-muted">
+                  {o.quantity} × {productName(state, o.product_id).toLowerCase()}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {state.movements.length > 0 && (
         <section className="card p-4">

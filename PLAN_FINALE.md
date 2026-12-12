@@ -48,14 +48,34 @@ write goes through the existing pending-action (propose → confirm) mechanism; 
 9. **Prices (owner-given):** Lakshmi Dairy butter ₹550/kg (PO-501 = ₹550). City Dairy butter ₹500/kg, sold in
    500 g increments, so the backup PO is 500 g = **₹250**. Cupcake list price ₹80.
 10. **Language:** handwritten documents are English only; voice stays Telugu / Hindi / English.
-11. **No-key mode** is honest, not equal: live voice and real OCR need keys. Without keys every business
-   calculation, record, invoice/PO PDF, alert and the labelled sample extraction work; language understanding is
-   fixed phrases plus Story-prompt buttons for every scene (browser speech input still works in Chrome/Edge).
+11. **No-key mode: no further work (owner's decision, 12 Dec).** The demo and every gate from M3 on run with
+   keys. What already exists (keyless parser, Story-prompt buttons, M0–M2 no-key replies) stays and its tests
+   keep passing, but nothing new is built for it: no new phrases, buttons or no-key gates. Backend tests remain
+   deterministic and need no keys. A labelled sample extraction is kept only as the fallback when Sarvam fails.
+12. **Evaluation criteria (Round 1, mentors, 100 points)** decide what to spend the remaining time on:
+   | Criterion | Weight | What it means for the build |
+   |---|---|---|
+   | Build depth: logic, data and fallbacks beyond the APIs | 50% | Our own engine does every calculation; make it **visible** (evidence view), and make fallbacks real and labelled (Sarvam fails → sample extraction; mic fails → typing; a provider error → an honest message) |
+   | Live reliability: mentors use it off-script | 20% | General read-only tools for questions outside the story, an honest "I don't have that data", and an off-script test pass **before** M5, not only in M8 |
+   | Voice-first flow: how much of the core task runs on voice | 15% | Every step of the story, including the scanned note, ends in a voice read-back and a spoken "haan" |
+   | User fit for voice: clear user, real pain, why voice wins | 15% | Pitch and demo script: the owner has dough on their hands, thinks in Hinglish, needs answers mid-task; show one hands-busy moment |
+13. **Gemini never computes.** Every number it says comes from a tool result; it never adds, subtracts or
+   combines figures, and re-calls the tool when a number is questioned (rule added after the 424 what-if bug).
+   This is part of the build-depth story, not only a bug fix.
+14. **The risk must reach an unscripted user (owner's decision, 12 Dec).** Until now the value showed only when
+   the owner reported usage, added an order, asked directly, or jumped the clock to the 6 PM alert. An
+   unscripted mentor could miss it. Four changes, all generic:
+   - risk is watched after every business change, not only one delivery deadline (M4);
+   - the business update stays orders only, **plus one sentence offering details when a real shortfall exists**
+     (confirmed or expected orders cannot be met); with no shortfall, still orders only (M4b). This revises
+     the 11 Dec "orders only, never stock" rule;
+   - the same one sentence when a voice session starts, if a real shortfall exists (M4b);
+   - example questions on the home screen so a first-time user tries the high-value flows (M4b).
 
 ## 2. Milestones
 
 Every milestone ends with a **gate**. Do not start the next one with a failing test, a number that cannot be
-explained, or broken baseline voice. Commit (and tag `m<N>`) at every gate. Test IDs refer to blueprint §13.
+explained, or broken baseline voice. Save a snapshot at every gate (§4); commits are made on 13 Dec only. Test IDs refer to blueprint §13.
 
 ### M0 — Baseline + Sarvam spike  *(~1 h)*
 **Build**
@@ -119,11 +139,12 @@ explained, or broken baseline voice. Commit (and tag `m<N>`) at every gate. Test
 - `domain/procurement.py`: residual = `max(0, required − (on_hand + outstanding))` → round up to supplier
   increment → 500 g; price shown as "unknown" if not configured. Receipts reference a PO line; partial allowed;
   over-receipt refused; idempotent by key.
-- `domain/invoicing.py`: draft from a confirmed SO only, one live draft per order, frozen lines, PDF via `fpdf2`.
+- `domain/invoicing.py`: draft from a confirmed SO only, one live draft per order, frozen lines. PDF via
+  `fpdf2`, kept simple (one page, no styling work).
 - REST: `/api/sales-orders`, `/api/purchase-orders`, `/api/purchase-orders/{id}/receipts`,
   `/api/invoices/drafts`, `/api/invoices/{id}/pdf`.
 - Tools: `propose_purchase_order`, `record_goods_receipt` (replaces `propose_purchase_receipt`),
-  `create_invoice_draft`, `get_open_purchases`.
+  `create_invoice_draft`, `get_open_purchases`. Each write is proposed, read back by voice, confirmed once.
 
 **Gate**
 - T08 (residual 280 g → 500 g; inventory unchanged after PO), T09 (₹8,000, linked to SO-SUN-001, PDF opens,
@@ -135,100 +156,141 @@ explained, or broken baseline voice. Commit (and tag `m<N>`) at every gate. Test
 
 ### M4 — Monitoring on the new model  *(~1.5 h)*
 **Build**
-- Commitment linked to PO-501 line + current aggregate demand; alert text computed from `assess_business_impact`
+- Commitment linked to PO-501 line + current aggregate demand; alert text computed from the fulfilment engine
   ("receipt not recorded", never "late/failed"); mentions the backup PO if one exists.
 - Resolution: Lakshmi watch resolves on its receipt; the *risk* is reported cleared only when the shortage is 0.
+- **Risk watch on every change (decision 14):** after each business event (order created / changed /
+  cancelled, stock used, delivery received) and each clock move, rerun the fulfilment check for today and
+  tomorrow. A shortfall that is new (or larger) raises one alert, spoken once in an open live session; the same
+  shortfall never alerts twice; it resolves when the shortage is 0. Text comes from the engine, never a template
+  with fixed numbers.
 
 **Gate**
 - T10: jump to 18:10 → exactly one alert, says 124 confirmed; repeat checks → no duplicate.
 - Receipt before the deadline → no alert. Lakshmi only → watch resolved, shortage 14 still reported.
-- Existing live-session alert injection still speaks it (manual check with key).
+- The alert is spoken in an open live session (manual check with key).
+- Risk watch: adding SO-SUN-001 raises exactly one shortfall alert (butter, tomorrow); confirming again or
+  re-running checks adds none; 100 eggs used raises one for eggs; cancelling the order resolves the butter alert;
+  a change that creates no shortfall raises nothing.
 
-### M5 — Document intake with Sarvam (backend + Digitise screen)  *(~5 h)*
+### M4b — Evidence view + off-script reliability  *(~4 h; new, from the evaluation criteria)*
+Build depth is 50% of the score, but today the depth is invisible: a mentor hears "120 can be made" and cannot
+tell our engine from a Gemini guess. Live reliability is 20% and mentors go off-script.
+
+**Build**
+- **Evidence view** ("Why this number?"), promoted from the cut list: for the last answer, the tool calls made,
+  the figures they returned (booked vs typical, the limiting ingredient, pending deliveries, what-if label) and
+  the data sources (`source_refs`), plus the inventory movement ledger. Fed from the tool calls already logged
+  in the voice session; stored per message so it survives a reload.
+- **General read-only tools** for questions outside the story: today's sales and takings, stock of every item,
+  orders by customer / biggest customers, supplier deliveries and spend, a product's recipe. Each answers from
+  data with sources; anything we do not hold gets "I don't have that data", never an estimate.
+- **Risk reaches the user wherever they start (decision 14):**
+  - business update (tool summary, prompt): orders only, then, only if a real shortfall exists for today or
+    tomorrow, one sentence naming it and offering details ("Ek baat: kal ke orders ke liye butter kam pad
+    raha hai, details sunna hai?"); no shortfall → no sentence;
+  - session start: if a real shortfall exists, Ceevaa's first line mentions it in one sentence, in the owner's
+    language; otherwise the normal greeting;
+  - home screen: 3–4 example questions (e.g. "Kal ke orders ho payenge?", "Agar 150 order aaye toh?",
+    "Maine 1 kg butter use kiya") that start the high-value flows when tapped or said.
+- **Fallbacks, visible and labelled:** mic or live-voice failure → typing with a clear notice; a Gemini or
+  romanizer error → an honest message, the session recovers; Sarvam failure → labelled sample extraction (M5).
+- **Off-script pass (keyed, live voice):** run a question bank of ~30 unscripted prompts (questions outside the
+  data, corrections mid-sentence, two requests in one, pushing back on a number, language switches, barge-in,
+  "just do it without confirming"). Every failure gets a generic fix (prompt rule or tool), never a
+  scenario-specific one, plus a regression test where it can be automated.
+
+**Gate**
+- The evidence view explains every number of the story scenes, with sources, on desktop and 375 px.
+- Business update at seed state: orders only (no shortfall); after SO-SUN-001: orders plus the one shortfall
+  sentence. Same for the session opener. Automated test for the summaries, manual check by voice.
+- The question bank: no invented number, no write without a spoken confirmation, replies fully in the owner's
+  language; results recorded in §6.
+
+### M5 — Document intake with Sarvam, finished by voice  *(~5 h)*
 Vertical slice, because review is human-in-the-loop and cannot be tested without a screen.
 
 **Build**
-- `documents/`: `DocumentExtractor` interface; `SarvamExtractor` (from the M0 spike); `FixtureExtractor` (keyless,
-  labelled "Sample extraction — Sarvam not configured"). Background worker with polling, 409/429 retry.
+- `documents/`: `DocumentExtractor` interface; `SarvamExtractor` (from the M0 spike); `FixtureExtractor` used
+  only when Sarvam fails or is not configured, labelled "Sample extraction — Sarvam unavailable".
+  Background worker with polling, 409/429 retry.
 - `documents` table (sha256, mime, status machine uploaded → processing → needs_review → approved → imported |
   rejected, raw + reviewed JSON, confidences, provider job ID). Files stored under `/app/data/uploads` (not
   static), deleted after `DOCUMENT_RETENTION_DAYS`; document contents never logged.
 - REST: `POST /api/documents`, `GET /api/documents/{id}`, `PATCH .../review`, `POST .../import` (calls the M2
   order service, so propose → confirm is the same path as voice).
 - UI: **Digitise** — camera/upload, progress states, source image beside editable fields, low-confidence and
-  missing fields highlighted, Confirm import.
+  missing fields highlighted.
+- **Voice-first (moved here from M6, now required):** when extraction finishes, Ceevaa reads the order back in
+  the open live session ("Sunrise School, one hundred cupcakes, kal subah ten baje — add karoon?") and the owner
+  confirms by voice; low-confidence fields are asked about by voice. The tap button stays as the fallback.
 - `SARVAM_API_KEY` in `.env.example` + compose; `/api/health` reports Sarvam capability honestly.
 
 **Gate**
-- Keyed: the real handwritten Sunrise note → correct fields after review → SO-SUN-001 → tomorrow 124.
+- Keyed: the real handwritten Sunrise note → correct fields → confirmed by voice → SO-SUN-001 → tomorrow 124.
 - T15: low-confidence qty/date blocks import until corrected; rejected/failed job never imports.
 - Same file twice → reuses the record (still 124). Re-photographed note → "looks like a duplicate" prompt.
 - T23: change product alias in review, re-import → no second order.
-- Keyless: fixture path works and is labelled; nothing claims OCR ran.
+- Sarvam forced to fail → labelled sample extraction; nothing claims OCR ran.
 
-### M6 — Voice + agent integration  *(~4 h)*
+### M6 — Voice + agent integration  *(~3 h)*
 **Build**
-- Register all new tools as Gemini function declarations; update `voice/prompt.py` (never compute numbers,
-  explain the 90-is-not-additive rule, pack increments, hypothetical labelling, read back before every write).
-- When a document is imported (tap path), inject a system turn into the open live session so Ceevaa announces
-  the new demand — reuse the alert-injection path.
-- **No-key mode (required, not a cut item):** Story-prompt buttons for all 7 scenes, each calling the real tools;
-  keyless parser extended with English/Hinglish fixed phrases for the sales order, invoice, backup PO, both
-  receipts, "what if 150" and "why 500 g"; Digitise uses the labelled sample extraction. Health/UI badges say
-  exactly what is unavailable (live voice, real OCR).
+- Register all new tools as Gemini function declarations; update `voice/prompt.py` (pack increments, invoice
+  and purchase-order read-backs, "why 500 g", hypothetical labelling, read back before every write).
+- Every story scene reachable by voice alone; the screen only shows and explains.
 
 **Gate (manual, keyed, written checklist)**
-- Scenes 1, 3, 4, 5, 7 by voice in one continuous session, numbers identical to the API.
+- Scenes 1–7 by voice in one continuous session, numbers identical to the API and the evidence view.
 - Same request in Telugu, Hindi and English → same tool calls, same numbers.
-- No-key: fresh volume, no `.env`, the 7 scenes by buttons **and** by the typed phrases, same numbers as keyed.
 - Barge-in during a readback, then "haan" → one write. Disconnect mid-proposal → proposal expired, data intact.
 - Judge prompts: "why 500 not 280", "are the 90 extra walk-ins", "send invoice without reviewing" behave per §14.
 
-### M7 — UI completion + honest fallback  *(~4 h)*
-**Build**
-- Business panel: 3 orders today with status, 6 items with units, open POs with outstanding qty, risk summary.
+### M7 — UI completion  *(~2 h; slimmed)*
+**Build** (only what the story and the evidence need)
+- Business panel: open POs with outstanding qty, risk summary; shorter product labels so order rows don't wrap.
 - Documents: invoice preview + PDF download, PO preview, source references; Alerts: linked PO, resolve state.
-- Evidence view for judges: inventory movement ledger, source refs, tool calls of the last answer.
-- Error / processing states for document jobs; voice text fallback.
+- Error / processing states for document jobs.
 
 **Gate**
-- A first-time user completes the 7-scene story without API paths or commands (ask someone else to try it).
-- No-key mode: everything except live voice and real OCR works and says so.
+- A first-time user completes the 7-scene story by voice without API paths or commands (ask someone to try).
 - 375 px and desktop: no clipped confirmations or source details.
 
 ### M8 — Adversarial QA, packaging, rehearsal  *(~3 h + rehearsal)*
-- Fresh clone + fresh volume runs the full story in order; full `pytest` + `npm test` green inside Docker.
-- Run the §14 judge challenge bank and the egg perturbation live; provider outage → fixture fallback drill.
+- Fresh clone + fresh volume (with keys) runs the full story in order; full `pytest` + `npm test` green inside
+  Docker.
+- Re-run the M4b question bank, the §14 judge challenge bank and the egg perturbation live; Sarvam outage →
+  sample-extraction drill; a dropped live session recovers.
+- **Pitch and demo script for user fit (15%):** who the owner is, the pain (busy hands, Hinglish, decisions
+  mid-task), why voice wins, one hands-busy moment in the demo; how the depth is shown (evidence view).
 - README (finale story table, reset, keys, limitations, safe judge prompts); `git grep` for secrets; no personal
   documents committed (sample note image is ours and fictional).
 - Record the 3:00 edited video; one longer unedited rehearsal.
 
 ### Critical path and parallel work
 ```
-M0 ─► M1 ─► M2 ─► M3 ─► M4 ─► M6 ─► M7 ─► M8
-              └──► M5 (needs only the M2 order service)
+M0 ─► M1 ─► M2 ─► M3 ─► M4 ─► M4b ─► M5 ─► M6 ─► M7 ─► M8
 ```
-M5 can run alongside M3/M4 once M2's order service is merged. Estimated total ≈ 30 focused hours.
+M5's backend (extractor, documents table, worker) can be built alongside M3/M4; its screen and voice
+read-back come after M4b. Estimated remaining ≈ 22 focused hours.
 
-### Time budget (tonight, limited 12 Dec, 13 Dec)
+### Time budget (revised 12 Dec)
 | Window | Target | Needs you? |
 |---|---|---|
-| Tonight (11 Dec) | M0, M1, M2. The units/fixture change is the risky foundation; get it green first | M0: run Docker + one Sarvam call with your key and a photo of the note |
-| 12 Dec (travelling) | M3 + M4: backend-only, fully covered by automated tests, so they need no mic or browser from you. Also the Sarvam pipeline backend (M5 minus the screen) using the M0 spike results | Only a quick look at each gate summary when you can |
-| 13 Dec morning | Digitise screen (rest of M5), M6 | Yes: keyed Sarvam run on the real note, voice checks need your mic |
-| 13 Dec midday | M7 (only what the story needs) | Yes: the first-time-user check |
-| 13 Dec afternoon | M8, create the 8 commits (§4), push, rehearse, record | Yes |
-| Hard rule | The story runs end to end, keyed and no-key, by 13 Dec 14:00; anything unfinished is cut in cut-list order | |
-
-Cut items 1 and 2 are dropped from the start. The gates that need you are grouped on 13 Dec; everything
-before that can be verified by tests alone.
+| 12 Dec (travelling) | M3, M4 and the M5 backend: covered by automated tests, no mic or browser needed. Evidence view and general read tools (M4b build) | Only a quick look at each gate summary when you can |
+| 13 Dec morning | M4b off-script pass (keyed voice), M5 screen + voice read-back with the real note, M6 | Yes: your mic and the real note |
+| 13 Dec midday | M7 (slim), first-time-user check | Yes |
+| 13 Dec afternoon | M8, pitch script, create the milestone commits (§4), push, rehearse, record | Yes |
+| Hard rule | The story runs end to end by voice, keyed, by 13 Dec 14:00; anything unfinished is cut in cut-list order | |
 
 ### Cut list (in order, if time runs out)
 1. P1 tools (recent trend beyond 10-day, chocolate-cake capacity, partial payments, supplier-invoice import).
-2. Evidence view (fall back to `/api/docs` + sidebar sources).
-3. Order update (keep create + cancel).
-4. Extra keyless phrasings beyond the documented ones (buttons + documented phrases are never cut).
-Never cut: unit correctness, aggregate engine, idempotency, the real Sarvam extraction, no-key mode, honest labelling.
+2. Invoice PDF styling (keep a plain one-page PDF).
+3. M7 extras beyond the story (PO preview, alert resolve state).
+4. General read tools beyond the five listed in M4b.
+5. Order update (keep create + cancel; already built, so only cut its UI).
+Never cut: unit correctness, aggregate engine, idempotency, the real Sarvam extraction, the evidence view, the
+off-script pass, voice confirmation of the scanned note, honest labelling of every fallback.
+No-key mode is not on this list: no further work is planned for it (decision 11).
 
 ## 3. Points in the blueprint that need care
 
@@ -276,7 +338,7 @@ state that passed that gate, and the diff between commits is that milestone's wo
 git restore --source=02508c0 --staged --worktree :/ ; git clean -fd
 git apply --index D:/Wispr_Hackathon_milestones/m1.patch
 git commit -F D:/Wispr_Hackathon_milestones/m1.gate.md
-# repeat for m2 ... m8, each starting from the same restore + clean
+# repeat for m2, m3, m4, m4b, m5 ... m8, each starting from the same restore + clean
 ```
 The working tree is checked against the last snapshot first (`git diff` empty), so nothing unsaved is lost. Then:
 ```
@@ -343,7 +405,7 @@ entities and relationships, which is why the egg perturbation and the two-produc
 - Docker (no keys): consume 1.2 kg → confirm → 1.2 kg / 60 / 30 short / 110; double confirm changes nothing;
   data survives a backend restart; reset restores the seed. UI shows the six items in their units, today's
   orders with Completed / Ready chips, and the simulated clock chip.
-- Owner decision (11 Dec, after a live voice check): the business update is customer orders only (today's
+- Owner decision (11 Dec, after a live voice check; revised 12 Dec by decision 14, which adds one sentence when a real shortfall exists): the business update is customer orders only (today's
   orders and status, tomorrow's bookings). No stock, shortage risk or supplier deliveries in it, ever.
   Inventory and risk come up when the owner reports using an ingredient (the confirmed consumption carries
   the impact) or asks directly. Same rule in the voice prompt, the English tool summary and the no-key reply.
@@ -358,3 +420,27 @@ entities and relationships, which is why the egg perturbation and the two-produc
   line as context, never adding words or numbers.
 - Naming note: `ingredient_id` stays in ids and tool arguments (bakery profile word for an inventory item);
   purchase quantities keep `ordered_g`/`received_g` names until purchase lines replace them in M3.
+
+### M2 — passed (11 Dec 2026)
+- Backend **200 passed** (199 in the no-key container; 22 new in `tests/test_m2_orders.py`), frontend **39 passed**.
+- Schema v3: `sales_orders` + `order_lines` (price snapshot, `source_document_id`, due time) replace the flat
+  `orders`; `business_events` table. Old volumes are rebuilt. `list_orders` stays as the per-line view.
+- Order service (`domain/orders.py`): create / change / cancel, each a proposal confirmed once; new customers
+  created on confirm; repeat orders flagged; ready/fulfilled/cancelled orders refused; ids `SO-SUN-001`.
+- Business events (`domain/events.py`): typed, stored once, queued after commit, pushed by `after_change`.
+- Fulfilment engine (`domain/fulfilment.py`): one check for real data or a labelled what-if (stock used, an
+  order's quantity, a new order); today's unmade orders first; shared ingredients add up; each product's
+  capacity is after the other products' demand (no double claim); missing recipes -> `needs_config`.
+  M1's shortfall text now runs on it (no parallel logic).
+- Tools: `get_sales_orders`, `propose_sales_order`, `propose_order_update`, `propose_order_cancellation`,
+  `assess_fulfilment_risk` (with what-ifs), `get_recent_sales_trend` (`get_historical_sales` is the weekday
+  baseline). API: `/api/orders`, `/api/orders/{id}/update|cancel`, `/api/insights/fulfilment`.
+- No-key: create/update/cancel order, fulfilment check and "agar ... 150" what-if, in Hindi-English.
+- T03 (124, once), T04 (120 / 4), T05 (1200 g / 60 / 64), T06, T07 (110 / 14, no stock change), T14 (174,
+  nothing written), T18 (40 eggs -> 80 / 44; both butter receipts leave eggs short), T20, T21, T24, T25 pass;
+  "214" never appears.
+- Docker (no keys): API order -> confirm -> 124 / 120 in the sidebar; retry is a no-op; survives restart;
+  reset removes it. Caption fix from M1 included (converted captions reload the open transcript).
+- Voice check fix: in a what-if, Gemini read the scenario total as already booked and added 150 again (424).
+  What-if results now give the real confirmed figure and the scenario total separately; the prompt forbids
+  doing arithmetic and says to re-call the tool when a number is questioned. Voice tool calls are logged.

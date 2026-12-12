@@ -104,7 +104,15 @@ export default function App() {
   const link = useEvents((event: AppEvent) => {
     if (event.type === "alert.created") announce(event.alert);
     if (event.type === "state.changed" || event.type === "clock.changed" || event.type === "alert.created") void refresh();
-    if (event.type === "conversations.changed") void refreshHistory();
+    if (event.type === "conversations.changed") {
+      void refreshHistory();
+      // A caption turned into Roman letters after the voice session closed: reload the open transcript.
+      if (event.captions && event.id === currentRef.current?.id && !live.active && state) {
+        void api.conversationMessages(event.id)
+          .then((messages) => dispatch({ type: "load", messages, alerts: state.alerts }))
+          .catch(() => undefined); // captions are cosmetic
+      }
+    }
   });
 
   const startFresh = useCallback(() => {
