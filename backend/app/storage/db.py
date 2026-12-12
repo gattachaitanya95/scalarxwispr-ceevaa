@@ -10,7 +10,7 @@ import os
 import sqlite3
 import threading
 
-SCHEMA_VERSION = "3"  # 2 = finale canonical model (units, requirements, packs, aliases); 3 = sales orders + lines
+SCHEMA_VERSION = "4"  # 2 = finale canonical model; 3 = sales orders + lines; 4 = purchase orders, receipts, invoices
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -74,12 +74,41 @@ CREATE TABLE IF NOT EXISTS order_lines (
 CREATE TABLE IF NOT EXISTS business_events (
     event_id TEXT PRIMARY KEY, type TEXT NOT NULL, occurred_at TEXT NOT NULL, payload TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS purchases (
+-- Purchasing: an order to a supplier, its lines, and each verified delivery against a line.
+-- Ordered goods are never stock: only a goods receipt (with its inventory movement) adds stock.
+CREATE TABLE IF NOT EXISTS purchase_orders (
     id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL, supplier_name TEXT NOT NULL,
-    ingredient_id TEXT NOT NULL REFERENCES inventory_items(id),
-    ordered_g INTEGER NOT NULL CHECK (ordered_g > 0),
-    received_g INTEGER NOT NULL DEFAULT 0 CHECK (received_g >= 0),
-    expected_at TEXT NOT NULL, status TEXT NOT NULL
+    order_date TEXT NOT NULL, expected_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'partial', 'received', 'cancelled')),
+    terms TEXT, notes TEXT, source_action_id TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+    po_id TEXT NOT NULL REFERENCES purchase_orders(id), line_no INTEGER NOT NULL,
+    item_id TEXT NOT NULL REFERENCES inventory_items(id),
+    ordered_qty INTEGER NOT NULL CHECK (ordered_qty > 0),  -- in the item's base unit
+    received_qty INTEGER NOT NULL DEFAULT 0 CHECK (received_qty >= 0 AND received_qty <= ordered_qty),
+    pack_size INTEGER, price_per_pack TEXT,  -- price snapshot; NULL = unknown
+    PRIMARY KEY (po_id, line_no)
+);
+CREATE TABLE IF NOT EXISTS goods_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, po_id TEXT NOT NULL, line_no INTEGER NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0), received_at TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    FOREIGN KEY (po_id, line_no) REFERENCES purchase_order_lines(po_id, line_no)
+);
+-- Customer invoices: drafts only (never issued, sent or taxed by guess). One live invoice per order.
+CREATE TABLE IF NOT EXISTS invoices (
+    id TEXT PRIMARY KEY, sales_order_id TEXT NOT NULL REFERENCES sales_orders(id),
+    customer_id TEXT, customer_name TEXT NOT NULL, invoice_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'void')),
+    subtotal TEXT NOT NULL, tax_note TEXT NOT NULL, source_action_id TEXT UNIQUE, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_invoice_per_order ON invoices(sales_order_id) WHERE status != 'void';
+CREATE TABLE IF NOT EXISTS invoice_lines (
+    invoice_id TEXT NOT NULL REFERENCES invoices(id), line_no INTEGER NOT NULL,
+    product_id TEXT NOT NULL, description TEXT NOT NULL, quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price TEXT NOT NULL, amount TEXT NOT NULL,
+    PRIMARY KEY (invoice_id, line_no)
 );
 CREATE TABLE IF NOT EXISTS sales_history (
     date TEXT NOT NULL, product_id TEXT NOT NULL REFERENCES products(id),
@@ -124,17 +153,18 @@ CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NUL
 
 # Tables restored from CSV on reset (business data + their audit log).
 BUSINESS_TABLES = (
-    "business_events", "inventory_movements", "sales_history", "purchases", "order_lines", "sales_orders",
+    "business_events", "inventory_movements", "sales_history", "invoice_lines", "invoices", "goods_receipts",
+    "purchase_order_lines", "purchase_orders", "order_lines", "sales_orders",
     "supplier_items", "suppliers", "customers",
     "entity_aliases", "item_packs", "product_requirements", "inventory_items", "products", "settings",
 )
 # Prototype (schema 1) tables, dropped when an old Docker volume is opened.
-LEGACY_TABLES = ("recipes", "ingredients", "orders")
+LEGACY_TABLES = ("recipes", "ingredients", "orders", "purchases")
 # Assistant state cleared on demo reset (preferences survive).
 ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages", "conversations")
 
 # Columns added after the first release; existing Docker volumes are migrated in place.
-MIGRATIONS = (("pending_actions", "conversation_id", "TEXT"),)
+MIGRATIONS = (("pending_actions", "conversation_id", "TEXT"), ("pending_actions", "turn_id", "TEXT"))
 
 
 class Database:

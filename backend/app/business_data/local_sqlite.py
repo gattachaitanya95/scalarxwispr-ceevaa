@@ -8,14 +8,19 @@ from .base import BusinessDataError
 from .models import (
     Customer,
     EntityAlias,
+    GoodsReceipt,
     Ingredient,
     InventoryMovement,
+    Invoice,
+    InvoiceLine,
     ItemPack,
     MovementResult,
     Order,
     OrderLine,
     Product,
     Purchase,
+    PurchaseOrder,
+    PurchaseOrderLine,
     RecipeLine,
     SalesOrder,
     SalesRecord,
@@ -23,7 +28,15 @@ from .models import (
     SupplierItem,
 )
 
-OPEN_PURCHASE_STATUSES = ("pending", "partial")
+OPEN_PURCHASE_STATUSES = ("open", "partial")
+# Purchase-order lines with their header; the line's own status is derived from what was received.
+PURCHASE_LINES = """
+    SELECT po.id, l.line_no, po.supplier_id, po.supplier_name, l.item_id AS ingredient_id,
+           l.ordered_qty AS ordered_g, l.received_qty AS received_g, po.expected_at, l.pack_size, l.price_per_pack,
+           CASE WHEN po.status = 'cancelled' THEN 'cancelled'
+                WHEN l.received_qty >= l.ordered_qty THEN 'received'
+                WHEN l.received_qty > 0 THEN 'partial' ELSE 'pending' END AS status
+    FROM purchase_order_lines l JOIN purchase_orders po ON po.id = l.po_id WHERE 1=1"""
 # Orders in the order they fall due (untimed last), then by id.
 ORDER_BY_DUE = " ORDER BY o.fulfilment_date, o.fulfilment_time IS NULL, o.fulfilment_time, o.id"
 
@@ -217,19 +230,111 @@ class LocalSqliteRepository:
         return [SalesRecord(**dict(r)) for r in rows]
 
     def list_purchases(self, ingredient_id: str | None = None, open_only: bool = False) -> list[Purchase]:
-        sql, params = "SELECT * FROM purchases WHERE 1=1", []
+        sql, params = PURCHASE_LINES, []
         if ingredient_id:
-            sql += " AND ingredient_id = ?"
+            sql += " AND l.item_id = ?"
             params.append(ingredient_id)
         if open_only:
-            sql += f" AND status IN ({', '.join('?' for _ in OPEN_PURCHASE_STATUSES)})"
-            params.extend(OPEN_PURCHASE_STATUSES)
-        rows = self.db.query(sql + " ORDER BY expected_at", tuple(params))
+            sql += " AND po.status != 'cancelled' AND l.received_qty < l.ordered_qty"
+        rows = self.db.query(sql + " ORDER BY po.expected_at, po.id, l.line_no", tuple(params))
         return [Purchase(**dict(r)) for r in rows]
 
-    def get_purchase(self, purchase_id: str) -> Purchase | None:
-        row = self.db.one("SELECT * FROM purchases WHERE id = ?", (purchase_id,))
+    def get_purchase(self, purchase_id: str, line_no: int = 1) -> Purchase | None:
+        row = self.db.one(PURCHASE_LINES + " AND po.id = ? AND l.line_no = ?", (purchase_id, line_no))
         return Purchase(**dict(row)) if row else None
+
+    # ---- purchase orders ------------------------------------------------------
+    def _purchase_order(self, row) -> PurchaseOrder:
+        lines = self.db.query("SELECT * FROM purchase_order_lines WHERE po_id = ? ORDER BY line_no", (row["id"],))
+        receipts = self.db.query("SELECT * FROM goods_receipts WHERE po_id = ? ORDER BY id", (row["id"],))
+        return PurchaseOrder(**dict(row), lines=[PurchaseOrderLine(**dict(r)) for r in lines],
+                             receipts=[GoodsReceipt(**dict(r)) for r in receipts])
+
+    def get_purchase_order(self, po_id: str) -> PurchaseOrder | None:
+        row = self.db.one("SELECT * FROM purchase_orders WHERE id = ?", (po_id,))
+        return self._purchase_order(row) if row else None
+
+    def list_purchase_orders(self, open_only: bool = False) -> list[PurchaseOrder]:
+        sql = "SELECT * FROM purchase_orders"
+        if open_only:
+            sql += f" WHERE status IN ({', '.join('?' for _ in OPEN_PURCHASE_STATUSES)})"
+        rows = self.db.query(sql + " ORDER BY expected_at, id", OPEN_PURCHASE_STATUSES if open_only else ())
+        return [self._purchase_order(r) for r in rows]
+
+    def next_purchase_order_id(self) -> str:
+        """PO-502: one more than the highest numbered purchase order."""
+        rows = self.db.query("SELECT id FROM purchase_orders WHERE id LIKE 'PO-%'")
+        used = [int(r["id"][3:]) for r in rows if r["id"][3:].isdigit()]
+        return f"PO-{max(used, default=0) + 1:03d}"
+
+    def create_purchase_order(self, order: PurchaseOrder, now: datetime) -> PurchaseOrder:
+        if not order.lines:
+            raise BusinessDataError("A purchase order needs at least one line")
+        stamp = now.isoformat()
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM purchase_orders WHERE id = ?", (order.id,)).fetchone():
+                raise BusinessDataError(f"Purchase order {order.id} already exists")
+            conn.execute(
+                "INSERT INTO purchase_orders (id, supplier_id, supplier_name, order_date, expected_at, status, terms, "
+                "notes, source_action_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+                (order.id, order.supplier_id, order.supplier_name, order.order_date.isoformat(),
+                 order.expected_at.isoformat(), order.terms, order.notes, order.source_action_id, stamp, stamp))
+            conn.executemany(
+                "INSERT INTO purchase_order_lines (po_id, line_no, item_id, ordered_qty, received_qty, pack_size, "
+                "price_per_pack) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                [(order.id, l.line_no, l.item_id, l.ordered_qty, l.pack_size,
+                  None if l.price_per_pack is None else str(l.price_per_pack)) for l in order.lines])
+        created = self.get_purchase_order(order.id)
+        assert created is not None
+        return created
+
+    def set_purchase_expected(self, po_id: str, expected_at: datetime, now: datetime) -> None:
+        """The supplier's new promised delivery time (e.g. the owner reports "kal 8:30 tak")."""
+        cur = self.db.execute("UPDATE purchase_orders SET expected_at = ?, updated_at = ? WHERE id = ?",
+                              (expected_at.isoformat(), now.isoformat(), po_id))
+        if cur.rowcount == 0:
+            raise BusinessDataError(f"Unknown purchase '{po_id}'")
+
+    # ---- invoices ---------------------------------------------------------------
+    def _invoice(self, row) -> Invoice:
+        lines = self.db.query("SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY line_no", (row["id"],))
+        return Invoice(**dict(row), lines=[InvoiceLine(**dict(r)) for r in lines])
+
+    def get_invoice(self, invoice_id: str) -> Invoice | None:
+        row = self.db.one("SELECT * FROM invoices WHERE id = ?", (invoice_id,))
+        return self._invoice(row) if row else None
+
+    def live_invoice_for_order(self, order_id: str) -> Invoice | None:
+        row = self.db.one("SELECT * FROM invoices WHERE sales_order_id = ? AND status != 'void'", (order_id,))
+        return self._invoice(row) if row else None
+
+    def list_invoices(self) -> list[Invoice]:
+        return [self._invoice(r) for r in self.db.query("SELECT * FROM invoices ORDER BY created_at, id")]
+
+    def next_invoice_id(self) -> str:
+        rows = self.db.query("SELECT id FROM invoices WHERE id LIKE 'INV-%'")
+        used = [int(r["id"][4:]) for r in rows if r["id"][4:].isdigit()]
+        return f"INV-{max(used, default=0) + 1:04d}"
+
+    def create_invoice(self, invoice: Invoice, now: datetime) -> Invoice:
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM invoices WHERE sales_order_id = ? AND status != 'void'",
+                            (invoice.sales_order_id,)).fetchone():
+                raise BusinessDataError(f"Order {invoice.sales_order_id} already has a live invoice")
+            conn.execute(
+                "INSERT INTO invoices (id, sales_order_id, customer_id, customer_name, invoice_date, status, subtotal, "
+                "tax_note, source_action_id, created_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
+                (invoice.id, invoice.sales_order_id, invoice.customer_id, invoice.customer_name,
+                 invoice.invoice_date.isoformat(), str(invoice.subtotal), invoice.tax_note, invoice.source_action_id,
+                 now.isoformat()))
+            conn.executemany(
+                "INSERT INTO invoice_lines (invoice_id, line_no, product_id, description, quantity, unit_price, amount) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(invoice.id, l.line_no, l.product_id, l.description, l.quantity, str(l.unit_price), str(l.amount))
+                 for l in invoice.lines])
+        created = self.get_invoice(invoice.id)
+        assert created is not None
+        return created
 
     def list_movements(self, ingredient_id: str | None = None) -> list[InventoryMovement]:
         if ingredient_id:
@@ -302,39 +407,40 @@ class LocalSqliteRepository:
         return MovementResult(movement=InventoryMovement(**dict(saved)), applied=True)
 
     def record_receipt(
-        self, purchase_id: str, received_g: int, at: datetime, idempotency_key: str | None = None
+        self, purchase_id: str, received_g: int, at: datetime, idempotency_key: str | None = None,
+        line_no: int = 1,
     ) -> Purchase:
-        """Record goods received; received stock becomes available inventory immediately.
+        """Record a verified delivery against one purchase-order line; it becomes stock immediately.
 
-        Stock movement and purchase update happen in one transaction; replaying the
-        same idempotency key returns the purchase unchanged.
+        The goods receipt, the line's received total, the order's status and the stock movement are
+        written in one transaction. Replaying the same idempotency key changes nothing. A receipt can
+        be partial but never more than what is still outstanding on the line.
         """
-        with self.db.transaction():
-            purchase = self.get_purchase(purchase_id)
+        with self.db.transaction() as conn:
+            purchase = self.get_purchase(purchase_id, line_no)
             if purchase is None:
                 raise BusinessDataError(f"Unknown purchase '{purchase_id}'")
-            if idempotency_key and self.db.one(
-                "SELECT 1 FROM inventory_movements WHERE idempotency_key = ?", (idempotency_key,)
-            ):
+            key = idempotency_key or f"receipt:{purchase_id}:{line_no}:{purchase.received_g + received_g}"
+            if conn.execute("SELECT 1 FROM goods_receipts WHERE idempotency_key = ?", (key,)).fetchone():
                 return purchase
+            if purchase.status == "cancelled":
+                raise BusinessDataError(f"{purchase_id} is cancelled")
             if received_g <= 0 or received_g > purchase.outstanding_g:
                 raise BusinessDataError(
                     f"Receipt must be between 1 and {purchase.outstanding_g} for {purchase_id}"
                 )
-            total = purchase.received_g + received_g
-            status = "received" if total >= purchase.ordered_g else "partial"
-            self.db.execute(
-                "UPDATE purchases SET received_g = ?, status = ? WHERE id = ?",
-                (total, status, purchase_id),
-            )
-            self._insert_movement(
-                purchase.ingredient_id,
-                received_g,
-                "purchase_receipt",
-                purchase_id,
-                idempotency_key or f"receipt:{purchase_id}:{total}",
-                at,
-            )
-        updated = self.get_purchase(purchase_id)
+            conn.execute(
+                "INSERT INTO goods_receipts (po_id, line_no, quantity, received_at, idempotency_key) VALUES (?, ?, ?, ?, ?)",
+                (purchase_id, line_no, received_g, at.isoformat(), key))
+            conn.execute(
+                "UPDATE purchase_order_lines SET received_qty = received_qty + ? WHERE po_id = ? AND line_no = ?",
+                (received_g, purchase_id, line_no))
+            left = conn.execute(
+                "SELECT SUM(ordered_qty - received_qty) AS left FROM purchase_order_lines WHERE po_id = ?",
+                (purchase_id,)).fetchone()["left"]
+            conn.execute("UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ?",
+                         ("received" if left == 0 else "partial", at.isoformat(), purchase_id))
+            self._insert_movement(purchase.ingredient_id, received_g, "purchase_receipt", purchase_id, key, at)
+        updated = self.get_purchase(purchase_id, line_no)
         assert updated is not None
         return updated

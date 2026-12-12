@@ -116,13 +116,18 @@ class Commitments:
 
     def create_purchase_watch(
         self, purchase_id: str, supplier_name: str, ingredient_id: str,
-        deadline: datetime, note: str | None, now: datetime,
+        deadline: datetime, note: str | None, now: datetime, move: bool = False,
     ) -> tuple[Commitment, bool]:
-        """One active watch per purchase. Returns (commitment, created)."""
+        """One active watch per purchase. Returns (commitment, created). move=True gives an existing watch
+        the new deadline (the owner named a time) instead of keeping the old one."""
         existing = self.db.one(
             "SELECT * FROM commitments WHERE purchase_id = ? AND status = 'active'", (purchase_id,)
         )
         if existing:
+            if move and existing["deadline"] != deadline.isoformat():
+                self.db.execute("UPDATE commitments SET deadline = ?, note = COALESCE(?, note) WHERE id = ?",
+                                (deadline.isoformat(), note, existing["id"]))
+                return self.get(existing["id"]), False  # type: ignore[return-value]
             return Commitment(**dict(existing)), False
         cid = f"CMT-{uuid.uuid4().hex[:8]}"
         self.db.execute(

@@ -32,6 +32,8 @@ class Services:
     conversations: Conversations
     hub: EventHub = field(default_factory=EventHub)
     outbox: Outbox = field(default_factory=Outbox)  # business events committed but not yet pushed
+    # The latest supplier message Ceevaa drafted for the owner to send themselves (shown on screen).
+    supplier_draft: dict | None = None
 
     def resolve_conversation(self, requested_id: str | None) -> tuple[Conversation, bool]:
         """Continue the requested conversation (even an old one: that's resume) or start a new one.
@@ -49,6 +51,7 @@ class Services:
     def reset_demo(self) -> None:
         """Restore the seed fixture at the clock's start and clear assistant state (sandbox reset)."""
         self.clock.reset()
+        self.supplier_draft = None
         load_seed(self.db, self.clock.now())
         with self.db.transaction() as conn:
             for table in ASSISTANT_TABLES:

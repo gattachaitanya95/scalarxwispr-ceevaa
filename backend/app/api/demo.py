@@ -42,6 +42,8 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
         "outlook": [p.model_dump(mode="json") for p in tomorrow_outlook(repo, today)],
         "purchases": [p.model_dump(mode="json") | {"outstanding_g": p.outstanding_g} for p in repo.list_purchases()],
         "movements": [m.model_dump(mode="json") for m in repo.list_movements()][-20:],
+        "invoices": [i.model_dump(mode="json") for i in repo.list_invoices()],
+        "supplier_draft": svc.supplier_draft,
         "commitments": [c.model_dump(mode="json") for c in svc.commitments.list()],
         "alerts": [a.model_dump(mode="json") for a in alerts],
         "unread_alerts": sum(1 for a in alerts if a.read_at is None),

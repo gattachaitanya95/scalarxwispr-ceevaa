@@ -20,6 +20,9 @@ DEFAULT_TTL = timedelta(minutes=5)
 
 # The conversation the current request belongs to (set by the chat endpoint for the turn).
 current_conversation: ContextVar[str | None] = ContextVar("current_conversation", default=None)
+# The owner turn a proposal answers. Proposals from the same turn ("1.2 kg butter and 30 eggs used") stay
+# open together; a proposal from a later turn supersedes them. Unset (direct API calls) = supersede all.
+current_turn: ContextVar[str | None] = ContextVar("current_turn", default=None)
 
 
 def wall_now() -> datetime:
@@ -55,16 +58,19 @@ class PendingActions:
     def propose(self, kind: str, payload: dict, readback: str) -> PendingAction:
         now = self.clock()
         action_id = f"ACT-{uuid.uuid4().hex[:10]}"
-        # A new proposal supersedes older unconfirmed ones, so a stray "yes" can't confirm stale actions.
+        turn = current_turn.get()
+        # A new proposal supersedes unconfirmed ones from EARLIER turns, so a stray "yes" can't confirm stale
+        # actions; proposals made for the same owner sentence stay open together.
         self.db.execute(
-            "UPDATE pending_actions SET status = 'cancelled', resolved_at = ? WHERE status = 'pending'",
-            (now.isoformat(),),
+            "UPDATE pending_actions SET status = 'cancelled', resolved_at = ? "
+            "WHERE status = 'pending' AND (? IS NULL OR turn_id IS NULL OR turn_id != ?)",
+            (now.isoformat(), turn, turn),
         )
         self.db.execute(
-            "INSERT INTO pending_actions (id, kind, payload, readback, status, created_at, expires_at, conversation_id) "
-            "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",
+            "INSERT INTO pending_actions (id, kind, payload, readback, status, created_at, expires_at, conversation_id, "
+            "turn_id) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
             (action_id, kind, json.dumps(payload), readback, now.isoformat(), (now + self.ttl).isoformat(),
-             current_conversation.get()),
+             current_conversation.get(), turn),
         )
         return self.get(action_id)  # type: ignore[return-value]
 

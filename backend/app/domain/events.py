@@ -12,7 +12,8 @@ if TYPE_CHECKING:
     from ..business_data.base import BusinessRepository
 
 EventType = Literal[
-    "order.created", "order.updated", "order.cancelled", "inventory.consumed", "purchase.received",
+    "order.created", "order.updated", "order.cancelled", "inventory.consumed", "purchase.ordered",
+    "purchase.received", "invoice.drafted",
 ]
 
 
@@ -25,6 +26,7 @@ class BusinessEvent(BaseModel):
     product_ids: list[str] = Field(default_factory=list)
     ingredient_ids: list[str] = Field(default_factory=list)
     purchase_ids: list[str] = Field(default_factory=list)
+    invoice_ids: list[str] = Field(default_factory=list)
     dates: list[date] = Field(default_factory=list)  # fulfilment dates whose demand changed
 
 

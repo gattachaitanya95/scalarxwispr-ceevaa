@@ -5,7 +5,7 @@ A missing receipt is reported as "unconfirmed", never as a failed delivery.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -24,8 +24,10 @@ if TYPE_CHECKING:
 _TIME = re.compile(r"^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?$")
 
 
-def resolve_deadline(value: str | None, purchase: Purchase, now: datetime) -> datetime:
-    """Accepts ISO datetimes, '18:00', '6 pm', or '6' (small hours mean evening). Defaults to the PO's promise."""
+def resolve_deadline(value: str | None, purchase: Purchase, now: datetime, day: "date | None" = None) -> datetime:
+    """Accepts ISO datetimes, '18:00', '6 pm', or '6' (a bare small hour means evening; '07:00' is 24-hour).
+    Defaults to the PO's promise. A time without a day falls on `day`, else on the delivery's own day when that
+    is still ahead, else today."""
     if not value or not value.strip():
         return purchase.expected_at
     text = value.strip().lower()
@@ -42,16 +44,18 @@ def resolve_deadline(value: str | None, purchase: Purchase, now: datetime) -> da
         hour += 12
     elif meridiem == "am" and hour == 12:
         hour = 0
-    elif meridiem is None and 1 <= hour <= 7:
-        hour += 12  # "six ki" in a shop context means 6 PM
+    elif meridiem is None and 1 <= hour <= 7 and match.group(2) is None and not match.group(1).startswith("0"):
+        hour += 12  # "six ki" in a shop context means 6 PM; "07:00" / "7:30" are taken as written
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         raise BusinessDataError(f"Invalid time '{value}'")
     local_now = now.astimezone(IST)
-    return local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    expected = purchase.expected_at.astimezone(IST)
+    base = day or (expected.date() if expected > local_now else local_now.date())
+    return datetime.combine(base, time(hour, minute), IST)  # a time already passed is refused by the caller
 
 
 def create_purchase_watch(
-    svc: "Services", purchase_id: str, deadline: str | None, note: str | None
+    svc: "Services", purchase_id: str, deadline: str | None, note: str | None, day: "date | None" = None
 ) -> tuple[Commitment, bool]:
     purchase = svc.repo.get_purchase(purchase_id)
     if purchase is None:
@@ -59,7 +63,7 @@ def create_purchase_watch(
     if purchase.status in ("received", "cancelled"):
         raise BusinessDataError(f"{purchase_id} is already {purchase.status}; nothing to monitor")
     now = svc.clock.now()
-    due = resolve_deadline(deadline, purchase, now)
+    due = resolve_deadline(deadline, purchase, now, day)
     if deadline and due <= now:
         promise = (
             f" or leave it out to use {purchase.supplier_name}'s promised time ({clock_time(purchase.expected_at)})"
@@ -70,7 +74,7 @@ def create_purchase_watch(
             f"Ask the owner for a later time{promise}."
         )
     return svc.commitments.create_purchase_watch(
-        purchase.id, purchase.supplier_name, purchase.ingredient_id, due, note, now
+        purchase.id, purchase.supplier_name, purchase.ingredient_id, due, note, now, move=deadline is not None
     )
 
 

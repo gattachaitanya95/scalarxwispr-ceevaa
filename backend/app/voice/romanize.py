@@ -70,6 +70,8 @@ class Romanizer:
                 timeout=TIMEOUT_SECONDS,
             )
             roman = (response.text or "").strip()
+            # Owner's own words only (no keys or audio): lets a wrong caption be traced to its source.
+            log.info("caption %s -> %s", text[:200], roman[:200])
             return roman if roman and not needs_romanizing(roman, any_script) else text
         except Exception:  # captions are cosmetic: never break the conversation over them
             log.warning("romanize failed; keeping the original caption", exc_info=True)

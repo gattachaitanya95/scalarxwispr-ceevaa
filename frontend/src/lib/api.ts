@@ -117,6 +117,13 @@ export interface DemoState {
   commitments: Commitment[];
   alerts: Alert[];
   unread_alerts: number;
+  supplier_draft?: SupplierDraft | null;
+}
+
+export interface SupplierDraft {
+  supplier_name: string;
+  text: string;
+  whatsapp_url: string;
 }
 
 export interface ConversationSummary {

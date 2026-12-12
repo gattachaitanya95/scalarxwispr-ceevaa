@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -22,9 +23,12 @@ from ..domain.forecast import weekday_baseline
 from ..domain.fulfilment import FulfilmentRisk, Hypothetical, assess_fulfilment
 from ..domain.impact import ImpactAssessment, assess_inventory_impact
 from ..domain.inventory import record_consumption
+from ..domain import invoicing
 from ..domain import orders as orders_service
+from ..domain import procurement
 from ..domain.events import BusinessEvent, record as record_event
 from ..domain.units import normalize_quantity
+from ..storage.state import IST
 from ..monitoring.checks import check_due_commitments, create_purchase_watch
 from .format import clock_time, counted, day_name, ingredient_name, join_list, product_name, qty
 
@@ -170,7 +174,8 @@ def shortfall_summary(svc: "Services", target: date, risk: FulfilmentRisk | None
             continue
         covered = (f"{item} is covered" if s.short_if_pending_arrives == 0
                    else f"{item} is still {qty(repo, s.ingredient_id, s.short_if_pending_arrives)} short")
-        lines.append(f"If {deliveries_phrase(svc, s.pending_purchases)} arrives, {covered}.")
+        verb = "arrive" if len(s.pending_purchases) > 1 else "arrives"
+        lines.append(f"If {deliveries_phrase(svc, s.pending_purchases)} {verb}, {covered}.")
     if any(s.pending for s in check.shortfalls):
         lines.append("With the expected deliveries in, you can make " + join_list([
             f"{n} {product_name(repo, pid, plural=True)}" for pid, n in check.capacity_if_pending_arrives.items()
@@ -672,6 +677,199 @@ def propose_purchase_receipt(svc: "Services", args: ProposeReceiptArgs) -> ToolR
     )
 
 
+def money(value: Any) -> str:
+    """Decimal or string rupees -> '₹8,000' / '₹250.50'; None -> 'price unknown'."""
+    if value is None:
+        return "price unknown"
+    amount = Decimal(str(value))
+    return f"₹{amount.quantize(Decimal(1)) if amount == amount.to_integral() else amount.quantize(Decimal('0.01')):,}"
+
+
+def require_supplier(svc: "Services", name: str) -> str:
+    key = name.strip().lower()
+    for supplier in svc.repo.list_suppliers():
+        if key in (supplier.id, supplier.name.lower()) or key in supplier.name.lower():
+            return supplier.id
+    raise BusinessDataError(f"Unknown supplier '{name}'")
+
+
+def at_time(day: date, hhmm: str) -> datetime:
+    try:
+        hour, minute = (int(part) for part in hhmm.strip().split(":"))
+        return datetime(day.year, day.month, day.day, hour, minute, tzinfo=IST)
+    except ValueError as exc:
+        raise BusinessDataError(f"Time '{hhmm}' should be HH:MM, 24-hour") from exc
+
+
+SUPPLIER_PACK_WORDS = {"pack", "packet", "pkt", "packe"}
+
+
+class PurchaseArgs(BaseModel):
+    ingredient_id: str = Field(..., description="Item to buy, e.g. butter")
+    quantity: float | None = Field(None, gt=0, description="Only if the owner names an amount; otherwise the "
+                                   "shortfall left after open purchase orders is bought, in whole supplier packs")
+    unit: str | None = Field(None, description="Unit of quantity: g, kg, ml, l, eggs, or pack (= the supplier's pack)")
+    supplier: str | None = Field(None, description="Only if the owner names a supplier; else the best-fitting one")
+    for_day: str | None = Field(None, description="Day whose demand it is for: tomorrow (default), a weekday or YYYY-MM-DD")
+    expected_date: str | None = Field(None, description="Delivery day the supplier promised, if said")
+    expected_time: str | None = Field(None, max_length=10, description="Delivery time HH:MM the supplier promised, if said")
+
+
+def _purchase_plan(svc: "Services", args: PurchaseArgs):
+    repo, today = svc.repo, svc.clock.today()
+    item = require_ingredient(svc, args.ingredient_id)
+    target = parse_day(svc, args.for_day, today + timedelta(days=1))
+    supplier_id = require_supplier(svc, args.supplier) if args.supplier else None
+    if args.quantity and (args.unit or "").strip().lower().rstrip("s") in SUPPLIER_PACK_WORDS:
+        # "1 pack" means the SUPPLIER's pack (supplier_items), not a kitchen pack conversion.
+        offers = [o for o in repo.list_supplier_items(item.id) if supplier_id in (None, o.supplier_id)]
+        if not offers:
+            raise BusinessDataError(f"No supplier pack is set up for {item.name.lower()}")
+        if supplier_id is None and len({o.pack_size for o in offers}) > 1:
+            raise NeedsClarification("Which supplier's pack? " + ", ".join(
+                f"{o.supplier_id.replace('_', ' ').title()} {qty(repo, item.id, o.pack_size)}" for o in offers))
+        amount = round(args.quantity * offers[0].pack_size)
+        supplier_id = supplier_id or offers[0].supplier_id
+    else:
+        amount = normalize_quantity(repo, item, args.quantity, args.unit) if args.quantity else None
+    expected = None
+    if args.expected_time or args.expected_date:
+        expected = at_time(parse_day(svc, args.expected_date, target if args.expected_time is None else today),
+                           args.expected_time or "07:00")
+    plan = procurement.plan_purchase(repo, today, target, item.id, svc.clock.now(), supplier_id, amount, expected)
+    return item, plan, expected is not None
+
+
+def _purchase_facts(svc: "Services", item, plan, promised: bool) -> list[str]:
+    repo, today = svc.repo, svc.clock.today()
+    q = lambda value: qty(repo, item.id, value)  # noqa: E731
+    c, name, day = plan.chosen, item.name.lower(), day_name(plan.target_date, today)
+    open_pos = repo.list_purchases(item.id, open_only=True)
+    facts = [f"Item: {name}"]
+    if plan.requested is None:
+        facts.append(f"For today's orders and {day}'s demand it needs {q(plan.required)}; on hand {q(plan.on_hand)}"
+                     + (f"; still to arrive on open orders {q(plan.outstanding)} ({deliveries_phrase(svc, open_pos)})"
+                        if plan.outstanding else "")
+                     + f". Short {'even if that arrives' if plan.outstanding else 'by'}: {q(plan.residual)}")
+    else:
+        facts.append(f"Amount the owner asked for: {q(plan.requested)}")
+    pack = f"{c.packs} pack{'s' if c.packs > 1 else ''} of {q(c.pack_size)}"
+    facts.append(f"Supplier: {c.supplier_name}, sells {name} in {q(c.pack_size)} packs, so the order is {pack} = "
+                 f"{q(c.quantity)}" + (f" ({q(c.quantity - plan.residual)} spare)"
+                                      if plan.requested is None and c.quantity > plan.residual else ""))
+    facts.append(f"Price: {money(c.total)}" + (f" ({money(c.price_per_pack)} per pack)" if c.price_per_pack and c.packs > 1
+                                                else "" if c.price_per_pack else " (no price set up for this supplier)"))
+    if c.terms:
+        facts.append(f"Terms: {c.terms}")
+    when = f"{clock_time(plan.expected_at)} {day_name(plan.expected_at.date(), today)}"
+    facts.append(f"Delivery: {when}" + (" (as the supplier promised)" if promised else
+                                        " (needed before baking; the supplier has not promised a time)"))
+    others = [o for o in plan.options if o.supplier_id != c.supplier_id]
+    if others:
+        facts.append("Other option: " + join_list([f"{o.supplier_name} {q(o.quantity)} for {money(o.total)}"
+                                                   for o in others]))
+    return facts
+
+
+@tool("recommend_purchase",
+      "Should we buy more, how much and from whom? Use it also for 'what should we do about <item>' when it is "
+      "short. Works out what is still short after open supplier orders, "
+      "in whole supplier packs, and drafts a WhatsApp message for the OWNER to send (shown on screen). "
+      "Records nothing and contacts no one.",
+      PurchaseArgs)
+def recommend_purchase(svc: "Services", args: PurchaseArgs) -> ToolResult:
+    item, plan, promised = _purchase_plan(svc, args)
+    business = svc.repo.get_setting("business_name", "the bakery") or "the bakery"
+    draft = procurement.supplier_message(plan, item.name.lower(), business, svc.clock.today(),
+                                         qty(svc.repo, item.id, plan.chosen.quantity))
+    svc.supplier_draft = draft | {"item_id": item.id, "quantity": plan.chosen.quantity,
+                                  "supplier_id": plan.chosen.supplier_id}
+    facts = _purchase_facts(svc, item, plan, promised)
+    return ToolResult(
+        summary=("Recommendation only; nothing is recorded and Ceevaa does not contact suppliers. Facts: "
+                 + ". ".join(facts) + f". A WhatsApp message for {plan.chosen.supplier_name} is on the owner's "
+                 "screen to send themselves. Do not offer to order or confirm anything: ask the owner to send it "
+                 "(or call) and tell you what the supplier promises; then record it with propose_purchase_order."),
+        data={"plan": plan.model_dump(mode="json"), "supplier_message": draft, "refresh_screen": True},
+        source_refs=[f"supplier_items:{plan.chosen.supplier_id}:{item.id}"])
+
+
+@tool("propose_purchase_order",
+      "Step 1 of RECORDING an order the owner has placed with a supplier (they called or messaged them). Pass the "
+      "delivery time the supplier promised. An order is never stock. Confirm only after a yes.",
+      PurchaseArgs, writes=True)
+def propose_purchase_order(svc: "Services", args: PurchaseArgs) -> ToolResult:
+    repo, today = svc.repo, svc.clock.today()
+    item, plan, promised = _purchase_plan(svc, args)
+    payload = procurement.proposal_payload(plan, today) | {"promised": promised}
+    c = plan.chosen
+    when = f"{clock_time(plan.expected_at)} {day_name(plan.expected_at.date(), today)}"
+    readback = (f"Record {c.supplier_name}'s order: {qty(repo, item.id, c.quantity)} of {item.name.lower()}, "
+                f"{money(c.total)}, due {when}?")
+    action = svc.actions.propose("create_purchase_order", payload, readback)
+    facts = _purchase_facts(svc, item, plan, promised)
+    facts.append("This records the order the owner placed; Ceevaa did not contact the supplier. It is not stock "
+                 "until the delivery is received")
+    if not promised:
+        facts.append("If the owner knows the supplier's promised time, propose again with it")
+    return ToolResult(summary=f"{ASK_OWNER} " + ". ".join(facts) + ".",
+                      data={"pending_action_id": action.id, "readback": readback, "kind": "create_purchase_order",
+                            "expires_at": action.expires_at.isoformat(), "plan": plan.model_dump(mode="json")} | payload,
+                      source_refs=[f"supplier_items:{c.supplier_id}:{item.id}"]
+                      + [f"purchases:{p.id}" for p in repo.list_purchases(item.id, open_only=True)])
+
+
+class ProposeInvoiceArgs(BaseModel):
+    order_id: str | None = Field(None, description="Order id, e.g. SO-SUN-001, if known")
+    customer: str | None = Field(None, max_length=80, description="Customer name, if no order id")
+
+
+@tool("propose_invoice_draft",
+      "Step 1 of a customer invoice: a DRAFT built from an existing order (never sent, never taxed by guess). "
+      "One draft per order; an existing one is returned instead. Confirm only after a yes.",
+      ProposeInvoiceArgs, writes=True)
+def propose_invoice_draft(svc: "Services", args: ProposeInvoiceArgs) -> ToolResult:
+    repo = svc.repo
+    order = invoicing.resolve_order(repo, args.order_id, args.customer)
+    payload = invoicing.propose_invoice(repo, order)
+    if "existing_invoice_id" in payload:
+        invoice = repo.get_invoice(payload["existing_invoice_id"])
+        assert invoice is not None
+        return ToolResult(
+            summary=(f"{order.id} already has draft invoice {invoice.id} for {invoice.customer_name}, subtotal "
+                     f"{money(invoice.subtotal)}. No second invoice was made. Its PDF is ready."),
+            data={"invoice": invoice.model_dump(mode="json"), "pdf_url": f"/api/invoices/{invoice.id}/pdf"},
+            source_refs=[f"invoices:{invoice.id}", f"sales_orders:{order.id}"])
+    lines = join_list([f"{counted(repo, l['product_id'], l['quantity'])} × {money(l['unit_price'])} = {money(l['amount'])}"
+                       for l in payload["lines"]])
+    readback = f"Make a draft invoice for {order.customer_name} ({order.id}): {money(payload['subtotal'])}?"
+    action = svc.actions.propose("create_invoice", payload, readback)
+    return ToolResult(
+        summary=(f"{ASK_OWNER} Draft invoice for {order.customer_name}, order {order.id}. Lines: {lines}. "
+                 f"Subtotal: {money(payload['subtotal'])}. Tax not configured, so no GST is added. It stays a "
+                 "draft: not issued and not sent."),
+        data={"pending_action_id": action.id, "readback": readback, "kind": "create_invoice",
+              "expires_at": action.expires_at.isoformat()} | payload,
+        source_refs=[f"sales_orders:{order.id}"])
+
+
+class InvoicesArgs(BaseModel):
+    order_id: str | None = Field(None, description="Only the invoice for this order")
+
+
+@tool("get_invoices", "Draft invoices made so far, with order, customer and subtotal.", InvoicesArgs)
+def get_invoices(svc: "Services", args: InvoicesArgs) -> ToolResult:
+    invoices = svc.repo.list_invoices()
+    if args.order_id:
+        invoices = [i for i in invoices if i.sales_order_id == args.order_id.strip().upper()]
+    if not invoices:
+        return ToolResult(summary="No invoices yet.", data={"invoices": []})
+    text = " ".join(f"{i.id}: {i.customer_name}, order {i.sales_order_id}, {money(i.subtotal)}, {i.status} "
+                    f"(tax not configured)." for i in invoices)
+    return ToolResult(summary=text, data={"invoices": [i.model_dump(mode="json") for i in invoices]},
+                      source_refs=[f"invoices:{i.id}" for i in invoices])
+
+
 class ConfirmArgs(BaseModel):
     pending_action_id: str = Field(..., description="The id returned by a propose_* tool")
 
@@ -694,12 +892,20 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
             result.summary = "Already recorded earlier; nothing changed again. " + result.summary
             return result
         if action.status != "pending":
-            raise BusinessDataError(f"That action is {action.status}. Propose the change again if still needed.")
+            why = {"cancelled": "was cancelled or replaced by a newer proposal", "expired": "expired"}.get(
+                action.status, f"is {action.status}")
+            raise BusinessDataError(f"Not recorded: that proposal {why}. Nothing changed. Propose it again if "
+                                    "still needed.")
 
         now = svc.clock.now()
         key = f"action:{action.id}"
         if action.kind in ORDER_KINDS:
             result = _confirm_order(svc, action, now)
+            svc.actions.mark_committed(action.id, result.model_dump(mode="json"))
+            return result
+        if action.kind in ("create_purchase_order", "create_invoice"):
+            result = (_confirm_purchase_order if action.kind == "create_purchase_order" else _confirm_invoice)(
+                svc, action, now)
             svc.actions.mark_committed(action.id, result.model_dump(mode="json"))
             return result
         if action.kind == "consume_inventory":
@@ -741,6 +947,47 @@ def confirm_pending_action(svc: "Services", args: ConfirmArgs) -> ToolResult:
 
 
 ORDER_KINDS = ("create_order", "update_order", "cancel_order")
+
+
+def _confirm_purchase_order(svc: "Services", action, now: datetime) -> ToolResult:
+    repo, today = svc.repo, svc.clock.today()
+    po = procurement.apply_purchase_order(repo, action.payload, action.id, now)
+    line = po.lines[0]
+    record_event(repo, svc.outbox, BusinessEvent(
+        type="purchase.ordered", occurred_at=now, cause=action.id, purchase_ids=[po.id], ingredient_ids=[line.item_id]))
+    target = date.fromisoformat(action.payload["target_date"])
+    risk = assess_fulfilment(repo, today, target)
+    due = f"{clock_time(po.expected_at)} {day_name(po.expected_at.date(), today)}"
+    done = (f"Recorded {po.supplier_name}'s order as {po.id}: {qty(repo, line.item_id, line.ordered_qty)} "
+            f"{ingredient_name(repo, line.item_id)}, {money(po.total)}, due {due}. It is not stock until received.")
+    try:  # every recorded supplier order is watched: an alert if it is not received by its due time
+        create_purchase_watch(svc, po.id, None, "Recorded supplier order")
+        done += f" Ceevaa will alert you if it is not received by {due}."
+    except BusinessDataError:
+        pass  # due time already passed: nothing to watch ahead
+    if svc.supplier_draft and svc.supplier_draft.get("supplier_id") == po.supplier_id \
+            and svc.supplier_draft.get("item_id") == line.item_id:
+        svc.supplier_draft = None
+    return ToolResult(
+        summary=done + " " + fulfilment_summary(svc, risk),
+        data={"pending_action_id": action.id, "change": {"kind": action.kind, "purchase_order": po.model_dump(mode="json")},
+              "fulfilment": risk.model_dump(mode="json") | {"at_risk": risk.at_risk}},
+        source_refs=[f"purchase_orders:{po.id}"])
+
+
+def _confirm_invoice(svc: "Services", action, now: datetime) -> ToolResult:
+    repo = svc.repo
+    invoice = invoicing.apply_invoice(repo, action.payload, action.id, svc.clock.today(), now)
+    record_event(repo, svc.outbox, BusinessEvent(
+        type="invoice.drafted", occurred_at=now, cause=action.id, invoice_ids=[invoice.id],
+        order_ids=[invoice.sales_order_id]))
+    return ToolResult(
+        summary=(f"Created draft invoice {invoice.id} for {invoice.customer_name} (order {invoice.sales_order_id}): "
+                 f"subtotal {money(invoice.subtotal)}, no GST (tax not configured). It is a draft, not issued or sent; "
+                 "the PDF is ready. An invoice does not change stock or the order risk."),
+        data={"pending_action_id": action.id, "change": {"kind": action.kind, "invoice": invoice.model_dump(mode="json")},
+              "pdf_url": f"/api/invoices/{invoice.id}/pdf"},
+        source_refs=[f"invoices:{invoice.id}", f"sales_orders:{invoice.sales_order_id}"])
 
 
 def _confirm_order(svc: "Services", action, now: datetime) -> ToolResult:
@@ -791,7 +1038,12 @@ def cancel_pending_action(svc: "Services", args: CancelArgs) -> ToolResult:
 
 class CommitmentArgs(BaseModel):
     purchase_id: str = Field(..., description="Purchase order to watch, e.g. PO-501")
-    deadline: str | None = Field(None, description="Time like '18:00' or ISO datetime; default the supplier's promised time")
+    deadline: str | None = Field(None, description="Time like '18:00' (24-hour) or ISO datetime; default the "
+                                 "supplier's promised time. A new time moves an existing watch")
+    deadline_day: str | None = Field(None, description="Day of that time if the owner said one: today, tomorrow, "
+                                     "a weekday or YYYY-MM-DD; default the delivery's own day")
+    supplier_promised: bool = Field(False, description="True when the time is what the SUPPLIER promised "
+                                    "('City Dairy ne bola 8:30 tak'): the order's expected delivery is updated too")
     note: str | None = Field(None, max_length=200, description="What the owner asked for, in their words")
 
 
@@ -802,13 +1054,24 @@ class CommitmentArgs(BaseModel):
     writes=True,
 )
 def create_monitoring_commitment(svc: "Services", args: CommitmentArgs) -> ToolResult:
-    commitment, created = create_purchase_watch(svc, args.purchase_id.strip().upper(), args.deadline, args.note)
-    when = clock_time(commitment.deadline)
-    summary = (
-        f"I will watch {commitment.supplier_name}'s delivery ({commitment.purchase_id}) and alert you if it is not "
-        f"recorded by {when}." if created else
-        f"Already watching {commitment.purchase_id}; I'll alert you if it is not recorded by {when}."
-    )
+    po_id = args.purchase_id.strip().upper()
+    day = parse_day(svc, args.deadline_day) if args.deadline_day else None
+    before = next((c for c in svc.commitments.list("active") if c.purchase_id == po_id), None)
+    commitment, created = create_purchase_watch(svc, po_id, args.deadline, args.note, day)
+    today = svc.clock.today()
+    when = f"{clock_time(commitment.deadline)} {day_name(commitment.deadline.date(), today)}"
+    if args.supplier_promised and args.deadline:
+        svc.repo.set_purchase_expected(po_id, commitment.deadline, svc.clock.now())
+    if created:
+        summary = (f"Watching {commitment.supplier_name}'s delivery ({po_id}): an alert if it is not received by "
+                   f"{when}.")
+    elif before and before.deadline != commitment.deadline:
+        summary = (f"Moved the watch on {po_id} to {when} (was {clock_time(before.deadline)} "
+                   f"{day_name(before.deadline.date(), today)}): an alert if it is not received by then.")
+    else:
+        summary = f"Already watching {po_id}: an alert if it is not received by {when}."
+    if args.supplier_promised and args.deadline:
+        summary += f" {commitment.supplier_name}'s promised delivery is now {when}."
     return ToolResult(summary=summary, data=commitment.model_dump(mode="json") | {"created": created},
                       source_refs=[f"commitments:{commitment.id}", f"purchases:{commitment.purchase_id}"])
 

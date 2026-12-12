@@ -1,0 +1,3 @@
+id,supplier_id,supplier_name,order_date,expected_date,expected_time,status,terms
+PO-498,annapurna_mills,Annapurna Mills,2026-12-01,2026-12-04,11:00,received,7 days credit
+PO-501,lakshmi_dairy,Lakshmi Dairy,2026-12-07,2026-12-08,18:00,open,Cash on delivery

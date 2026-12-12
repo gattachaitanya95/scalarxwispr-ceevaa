@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.agent.speech import leftover_roman
 from app.agent.tools import execute
-from app.business_data.models import OrderLine, SalesOrder
+from app.business_data.models import OrderLine, PurchaseOrder, PurchaseOrderLine, SalesOrder
 from app.domain.fulfilment import Hypothetical, assess_fulfilment
 from app.main import app
 
@@ -129,9 +129,10 @@ def test_t18_eggs_bind_and_butter_receipts_do_not_clear_the_risk(svc):
     p, risk = cupcakes(svc)
     assert svc.repo.get_ingredient("eggs").on_hand == 40
     assert (p.capacity_now, p.gap_now, p.binding_ingredient) == (80, 44, "eggs")
-    svc.db.execute("INSERT INTO purchases (id, supplier_id, supplier_name, ingredient_id, ordered_g, received_g, "
-                   "expected_at, status) VALUES ('PO-502', 'city_dairy', 'City Dairy', 'butter', 500, 0, ?, 'pending')",
-                   (svc.clock.now().isoformat(),))
+    svc.repo.create_purchase_order(PurchaseOrder(
+        id="PO-502", supplier_id="city_dairy", supplier_name="City Dairy", order_date=TODAY,
+        expected_at=svc.clock.now(), status="open",
+        lines=[PurchaseOrderLine(line_no=1, item_id="butter", ordered_qty=500, pack_size=500)]), svc.clock.now())
     for po in ("PO-501", "PO-502"):
         confirm(svc, run(svc, "propose_purchase_receipt", purchase_id=po))
     p, risk = cupcakes(svc)

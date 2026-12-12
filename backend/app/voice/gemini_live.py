@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from ..agent.tools import REGISTRY, ToolResult, execute
-from ..storage.actions import current_conversation
+from ..storage.actions import current_conversation, current_turn
 from ..storage.state import Conversation
 from .romanize import needs_romanizing
 
@@ -130,6 +130,7 @@ class LiveRelay:
             args = dict(fc.args or {})
             await self.send_json({"type": "tool", "name": fc.name, "status": "started", "args": args, "turn": self.turn})
             token = current_conversation.set(self.conversation.id)
+            turn_token = current_turn.set(f"{self.conversation.id}:{id(self)}:{self.turn}")
             try:
                 if fc.name == "confirm_pending_action" and args.get("pending_action_id") in self.proposed_this_turn:
                     # Enforced, not just prompted: a change proposed in this reply cannot be confirmed in it.
@@ -140,6 +141,7 @@ class LiveRelay:
                     result = execute(self.svc, fc.name, args)
             finally:
                 current_conversation.reset(token)
+                current_turn.reset(turn_token)
             # Business data only (no keys or audio): lets a wrong spoken answer be traced to its tool result.
             log.info("tool %s %s -> ok=%s: %s", fc.name, args, result.ok, result.summary[:400])
             payload: dict[str, Any] = {"ok": result.ok, "summary": result.summary}
@@ -154,7 +156,7 @@ class LiveRelay:
                     resolved = {"id": args.get("pending_action_id"), "status": "cancelled" if cancelled else "confirmed"}
             if result.error:
                 payload["error"] = result.error
-            changed = changed or (result.ok and fc.name in WRITE_TOOLS)
+            changed = changed or (result.ok and (fc.name in WRITE_TOOLS or bool(result.data.get("refresh_screen"))))
             await self.send_json({"type": "tool", "name": fc.name, "status": "completed", "ok": result.ok,
                                   "summary": result.summary, "pending_action_id": payload.get("pending_action_id"),
                                   "resolved": resolved, "source_refs": result.source_refs, "turn": self.turn})

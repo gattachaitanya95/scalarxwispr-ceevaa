@@ -25,7 +25,8 @@ LATE_START = time(16, 0)
 # Insert order respects foreign keys (parents first).
 LOAD_ORDER = (
     "settings", "products", "inventory_items", "product_requirements", "item_packs", "entity_aliases",
-    "customers", "suppliers", "supplier_items", "sales_orders", "order_lines", "purchases", "sales_history",
+    "customers", "suppliers", "supplier_items", "sales_orders", "order_lines", "purchase_orders",
+    "purchase_order_lines", "sales_history",
 )
 
 
@@ -106,13 +107,21 @@ def build_rows(now: datetime, seed_dir: Path = SEED_DIR) -> dict[str, list[dict]
         {**r, "line_no": int(r["line_no"]), "quantity": int(r["quantity"]), "unit_price": _blank_to_none(r["unit_price"])}
         for r in read_rows("order_lines.csv", seed_dir)
     ]
-    t["purchases"] = [
+    t["purchase_orders"] = [
         {"id": r["id"], "supplier_id": r["supplier_id"], "supplier_name": r["supplier_name"],
-         "ingredient_id": r["ingredient_id"], "ordered_g": int(r["ordered_g"]), "received_g": int(r["received_g"]),
+         "order_date": day(r["order_date"]).isoformat(),
          "expected_at": due_time_for(now, day(r["expected_date"]), r["expected_time"],
-                                     r["status"] in ("pending", "partial")).isoformat(),
-         "status": r["status"]}
-        for r in read_rows("purchases.csv", seed_dir)
+                                     r["status"] in ("open", "partial")).isoformat(),
+         "status": r["status"], "terms": _blank_to_none(r["terms"]), "notes": None, "source_action_id": None,
+         "created_at": stamp, "updated_at": stamp}
+        for r in read_rows("purchase_orders.csv", seed_dir)
+    ]
+    t["purchase_order_lines"] = [
+        {"po_id": r["po_id"], "line_no": int(r["line_no"]), "item_id": r["item_id"],
+         "ordered_qty": int(r["ordered_qty"]), "received_qty": int(r["received_qty"]),
+         "pack_size": int(r["pack_size"]) if r["pack_size"] else None,
+         "price_per_pack": _blank_to_none(r["price_per_pack"])}
+        for r in read_rows("purchase_order_lines.csv", seed_dir)
     ]
     t["sales_history"] = [
         {"date": day(r["date"]).isoformat(), "product_id": r["product_id"], "quantity": int(r["quantity"])}

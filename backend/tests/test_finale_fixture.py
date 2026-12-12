@@ -207,4 +207,4 @@ def test_prototype_volume_is_rebuilt_with_the_finale_fixture(tmp_path):
     assert svc.repo.get_ingredient("eggs").on_hand == 140  # never 9,000 g silently reinterpreted
     assert svc.clock.now() == START  # the old developer jump was cleared
     assert svc.db.one("SELECT value FROM preferences WHERE key = 'voice'")["value"] == "on"
-    assert Database(path).one("SELECT value FROM meta WHERE key = 'schema_version'")["value"] == "3"
+    assert Database(path).one("SELECT value FROM meta WHERE key = 'schema_version'")["value"] == "4"

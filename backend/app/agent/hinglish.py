@@ -243,6 +243,13 @@ def confirmed(repo: "BusinessRepository", data: dict[str, Any]) -> str:
             "cancel_order": f"Ho gaya, {order['id']} cancel kar diya. Jo stock use hua woh use hi rahega.",
         }[change["kind"]]
         return f"{head} {fulfilment(repo, data['fulfilment'])}".strip()
+    if change["kind"] == "create_purchase_order":
+        po = change["purchase_order"]
+        return (f"Ho gaya, {po['supplier_name']} ka purchase order {po['id']} bana diya. "
+                f"Stock mein tab judega jab delivery aayegi. {fulfilment(repo, data['fulfilment'])}").strip()
+    if change["kind"] == "create_invoice":
+        inv = change["invoice"]
+        return f"Ho gaya, {inv['customer_name']} ka draft invoice {inv['id']} ban gaya. Tax configure nahi hai, GST nahi joda."
     item_id = change["ingredient_id"]
     item = ingredient_name(repo, item_id)
     if change["kind"] == "record_receipt":

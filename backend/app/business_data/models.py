@@ -126,20 +126,93 @@ class SalesOrder(BaseModel):
 
 
 class Purchase(BaseModel):
-    id: str
+    """One purchase-order line with its order's header: the view stock and risk calculations read."""
+    id: str  # purchase order id
+    line_no: int = 1
     supplier_id: str
     supplier_name: str
     ingredient_id: str
-    ordered_g: int = Field(gt=0)  # in the item's base unit (name kept until purchase lines arrive in M3)
+    ordered_g: int = Field(gt=0)  # in the item's base unit (name kept for the existing callers)
     received_g: int = Field(ge=0)
     expected_at: datetime
-    status: str  # pending | partial | received | cancelled
+    status: str  # pending | partial | received | cancelled  (per line)
+    pack_size: int | None = None
+    price_per_pack: Decimal | None = None
 
     @property
     def outstanding_g(self) -> int:
         if self.status == "cancelled":
             return 0
         return max(0, self.ordered_g - self.received_g)
+
+
+class PurchaseOrderLine(BaseModel):
+    line_no: int
+    item_id: str
+    ordered_qty: int = Field(gt=0)  # base unit
+    received_qty: int = Field(default=0, ge=0)
+    pack_size: int | None = None
+    price_per_pack: Decimal | None = None  # None = price unknown
+
+    @property
+    def packs(self) -> int | None:
+        return self.ordered_qty // self.pack_size if self.pack_size else None
+
+    @property
+    def total(self) -> Decimal | None:
+        if self.price_per_pack is None or not self.pack_size:
+            return None
+        return self.price_per_pack * self.ordered_qty / self.pack_size
+
+
+class GoodsReceipt(BaseModel):
+    id: int
+    po_id: str
+    line_no: int
+    quantity: int
+    received_at: datetime
+    idempotency_key: str
+
+
+class PurchaseOrder(BaseModel):
+    id: str
+    supplier_id: str
+    supplier_name: str
+    order_date: date
+    expected_at: datetime
+    status: str  # open | partial | received | cancelled
+    terms: str | None = None
+    notes: str | None = None
+    source_action_id: str | None = None
+    lines: list[PurchaseOrderLine]
+    receipts: list[GoodsReceipt] = []
+
+    @property
+    def total(self) -> Decimal | None:
+        totals = [line.total for line in self.lines]
+        return None if any(t is None for t in totals) else sum(totals, Decimal(0))
+
+
+class InvoiceLine(BaseModel):
+    line_no: int
+    product_id: str
+    description: str
+    quantity: int = Field(gt=0)
+    unit_price: Decimal
+    amount: Decimal
+
+
+class Invoice(BaseModel):
+    id: str
+    sales_order_id: str
+    customer_id: str | None = None
+    customer_name: str
+    invoice_date: date
+    status: str  # draft | void
+    subtotal: Decimal
+    tax_note: str
+    source_action_id: str | None = None
+    lines: list[InvoiceLine]
 
 
 class SalesRecord(BaseModel):

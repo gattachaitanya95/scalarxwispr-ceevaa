@@ -444,3 +444,45 @@ entities and relationships, which is why the egg perturbation and the two-produc
 - Voice check fix: in a what-if, Gemini read the scenario total as already booked and added 150 again (424).
   What-if results now give the real confirmed figure and the scenario total separately; the prompt forbids
   doing arithmetic and says to re-call the tool when a number is questioned. Voice tool calls are logged.
+
+### M3 — passed (12 Dec 2026)
+- Backend **213 passed** (local and in the keyed container; 13 new), frontend **39 passed**.
+- Schema v4: `purchase_orders` + `purchase_order_lines` (pack size, price snapshot) + `goods_receipts`
+  replace the flat `purchases` (PO-501 keeps its id); `invoices` + `invoice_lines`, one live invoice per order
+  (unique index). Old volumes are rebuilt. `list_purchases` stays as the per-line view (like `list_orders`).
+- `domain/procurement.py`: residual = what is still short after open orders, from the fulfilment engine; rounded
+  up to whole supplier packs; supplier with the least overshoot wins (then a known price, then cheaper);
+  unknown price said as "price unknown". Ordering never adds stock.
+- `domain/invoicing.py`: draft from a live order only (by id or the customer's one order; asks which if
+  several), frozen lines, "tax not configured; no GST added", plain one-page PDF (`fpdf2`).
+- Receipts: against a PO line, partial allowed, over-receipt refused, idempotent by key; PO status
+  open → partial → received.
+- Tools: `propose_purchase_order`, `propose_invoice_draft`, `get_invoices`; `propose_purchase_receipt` keeps
+  its name (propose/confirm naming) and now records goods receipts. Events `purchase.ordered`,
+  `invoice.drafted`. Prompt: backup ordering, "why 500 not 280", drafts never sent or taxed.
+- REST: `/api/purchase-orders` (list, detail, propose), `/api/purchase-orders/{id}/receipts`,
+  `/api/invoices/drafts`, `/api/invoices`, `/api/invoices/{id}`, `/api/invoices/{id}/pdf`
+  (sales orders stay at `/api/orders` from M2). Demo state lists invoices.
+- T08 (280 g → 500 g City Dairy ₹250; stock unchanged), T09 (₹8,000, SO-SUN-001, PDF, draft, once), T11
+  (2200 / 110 / 14), T12 (2700 / 135 / 11 spare), T13 (400 g → 1600 / 80 / 44; 600 g outstanding; 700 g
+  refused); double confirms → one PO, one invoice, one receipt. `test_story_e2e.py`: scenes 1–7 via REST.
+- Docker (keyed, fresh volume): backup PO and invoice through the API, PDF served, both survive a restart,
+  reset clears them.
+- **Scene 5 reframed (owner's decision, 12 Dec):** the owner, not Ceevaa, contacts the supplier. Ceevaa's
+  value is the decision, remembering the supplier's promise, and the follow-through:
+  1. `recommend_purchase` (read-only): what is still short after open orders, supplier, whole packs, price,
+     and a Hinglish WhatsApp message for the owner to send ("Open in WhatsApp" opens it ready to send; the
+     owner picks the supplier's chat, so no phone number is stored or guessed). Shown as a card on screen.
+  2. After the owner says the supplier confirmed: `propose_purchase_order` records the order with the
+     supplier's promised time; on confirm it is watched automatically (alert if not received by then) and
+     the message card clears. Ceevaa never says it ordered or contacted anyone.
+  REST: `POST /api/purchase-orders/recommendation`. Backend **220 passed** (local and container).
+- Voice fix (12 Dec): "1.2 kg butter and 30 eggs used" lost the butter, because each new proposal cancelled
+  every open one. Proposals made for the same owner sentence (same voice turn / chat request) now stay open
+  together; a later sentence still supersedes them. A failed confirm says why (replaced / expired), and the
+  prompt forbids inventing a reason.
+- Voice fixes (12 Dec, second pass): "1 pack" now means the supplier's pack (asks which supplier if packs
+  differ); the recommendation never asks "order karun?" (the owner places it); a time for an order already
+  watched moves the watch, and `supplier_promised` also updates the order's expected delivery; a bare time
+  falls on the delivery's own day; "07:00" is 24-hour (only a bare "6" means evening). Caption conversions
+  are logged (original -> converted) to trace a wrong caption.

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { SupplierDraftCard } from "./components/SupplierDraft";
 import { AlertList } from "./components/AlertInbox";
 import { BusinessPanel } from "./components/BusinessPanel";
 import { Composer } from "./components/Composer";
@@ -388,6 +389,8 @@ export default function App() {
               <KeyIcon className="h-3.5 w-3.5" /> No AI key: browser voice demo. Story prompts are in the sidebar.
             </button>
           )}
+
+          {state.supplier_draft && <SupplierDraftCard draft={state.supplier_draft} />}
 
           {current?.past && (
             <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">

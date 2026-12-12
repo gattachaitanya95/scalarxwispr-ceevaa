@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from ..agent import keyless
 from ..agent.tools import ToolResult, execute
 from ..deps import Services, get_services
-from ..storage.actions import current_conversation
+from ..domain.invoicing import invoice_pdf
+import uuid
+
+from ..storage.actions import current_conversation, current_turn
 from .common import after_change, ok_or_422
 
 router = APIRouter(prefix="/api", tags=["business"])
@@ -42,10 +45,12 @@ async def chat(body: ChatRequest, svc: Services = Depends(get_services)) -> dict
     user_text = body.message or f"[{body.intent}]"
     svc.messages.add(conv.id, "owner", user_text, "text", now)
     token = current_conversation.set(conv.id)
+    turn_token = current_turn.set(f"chat:{uuid.uuid4().hex}")
     try:
         reply = keyless.handle(svc, body.intent, body.args, body.message, conversation=conv)
     finally:
         current_conversation.reset(token)
+        current_turn.reset(turn_token)
     svc.messages.add(conv.id, "assistant", reply.reply, "text", now, reply.language, reply.source_refs)
     svc.conversations.set_awaiting(conv.id, reply.awaiting)
     svc.conversations.touch(conv.id, svc.clock.now_fn(), first_text=user_text)
@@ -77,7 +82,8 @@ def conversation_messages(conversation_id: str, svc: Services = Depends(get_serv
 
 WRITE_TOOLS = {"confirm_pending_action", "create_monitoring_commitment", "cancel_pending_action",
                "propose_inventory_consumption", "propose_purchase_receipt", "propose_sales_order",
-               "propose_order_update", "propose_order_cancellation"}
+               "propose_order_update", "propose_order_cancellation", "propose_purchase_order",
+               "propose_invoice_draft"}
 
 
 class ConsumeRequest(BaseModel):
@@ -149,6 +155,89 @@ async def propose_order_cancel(order_id: str, svc: Services = Depends(get_servic
     result = ok_or_422(execute(svc, "propose_order_cancellation", {"order_id": order_id}))
     await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
     return result
+
+
+@router.get("/purchase-orders")
+def list_purchase_orders(open_only: bool = False, svc: Services = Depends(get_services)) -> list[dict[str, Any]]:
+    return [po.model_dump(mode="json") | {"total": None if po.total is None else str(po.total)}
+            for po in svc.repo.list_purchase_orders(open_only=open_only)]
+
+
+@router.get("/purchase-orders/{po_id}")
+def get_purchase_order(po_id: str, svc: Services = Depends(get_services)) -> dict[str, Any]:
+    po = svc.repo.get_purchase_order(po_id.upper())
+    if po is None:
+        raise HTTPException(404, f"Unknown purchase order '{po_id}'")
+    return po.model_dump(mode="json") | {"total": None if po.total is None else str(po.total)}
+
+
+class PurchaseOrderRequest(BaseModel):
+    ingredient_id: str
+    quantity: float | None = Field(None, gt=0)
+    unit: str | None = Field(None, max_length=20)
+    supplier: str | None = Field(None, max_length=80)
+    for_day: str | None = None
+    expected_date: str | None = None
+    expected_time: str | None = Field(None, max_length=10)
+
+
+@router.post("/purchase-orders/recommendation")
+async def recommend_purchase(body: PurchaseOrderRequest, svc: Services = Depends(get_services)) -> ToolResult:
+    """What to buy and from whom, plus a message for the owner to send. Records nothing."""
+    result = ok_or_422(execute(svc, "recommend_purchase", body.model_dump()))
+    await svc.hub.publish({"type": "state.changed", "reason": "supplier_draft"})
+    return result
+
+
+@router.post("/purchase-orders")
+async def propose_purchase_order(body: PurchaseOrderRequest, svc: Services = Depends(get_services)) -> ToolResult:
+    """Step 1: the amount still short after open orders, in whole supplier packs. Never adds stock."""
+    result = ok_or_422(execute(svc, "propose_purchase_order", body.model_dump()))
+    await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
+    return result
+
+
+@router.post("/purchase-orders/{po_id}/receipts")
+async def propose_goods_receipt(po_id: str, body: ReceiptRequest, svc: Services = Depends(get_services)) -> ToolResult:
+    """Step 1 of a delivery (partial allowed, never more than outstanding); stock changes on confirm."""
+    result = ok_or_422(execute(svc, "propose_purchase_receipt", {"purchase_id": po_id} | body.model_dump()))
+    await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
+    return result
+
+
+class InvoiceRequest(BaseModel):
+    order_id: str | None = Field(None, max_length=40)
+    customer: str | None = Field(None, max_length=80)
+
+
+@router.post("/invoices/drafts")
+async def propose_invoice(body: InvoiceRequest, svc: Services = Depends(get_services)) -> ToolResult:
+    """Step 1 of a draft invoice from an existing order; an existing live draft is returned instead."""
+    result = ok_or_422(execute(svc, "propose_invoice_draft", body.model_dump()))
+    await svc.hub.publish({"type": "state.changed", "reason": "proposed"})
+    return result
+
+
+@router.get("/invoices")
+def list_invoices(svc: Services = Depends(get_services)) -> list[dict[str, Any]]:
+    return [i.model_dump(mode="json") for i in svc.repo.list_invoices()]
+
+
+@router.get("/invoices/{invoice_id}")
+def get_invoice(invoice_id: str, svc: Services = Depends(get_services)) -> dict[str, Any]:
+    invoice = svc.repo.get_invoice(invoice_id.upper())
+    if invoice is None:
+        raise HTTPException(404, f"Unknown invoice '{invoice_id}'")
+    return invoice.model_dump(mode="json")
+
+
+@router.get("/invoices/{invoice_id}/pdf")
+def get_invoice_pdf(invoice_id: str, svc: Services = Depends(get_services)) -> Response:
+    invoice = svc.repo.get_invoice(invoice_id.upper())
+    if invoice is None:
+        raise HTTPException(404, f"Unknown invoice '{invoice_id}'")
+    return Response(invoice_pdf(svc.repo, invoice), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{invoice.id}-draft.pdf"'})
 
 
 @router.get("/insights/fulfilment")
