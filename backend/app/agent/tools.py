@@ -495,12 +495,13 @@ def get_sales_orders(svc: "Services", args: SalesOrdersArgs) -> ToolResult:
              for o in orders]
     # Totals per day and product, so a "how many" question is answered from the engine, never added up by the model.
     totals: dict[tuple[date, str], int] = {}
-    for o in orders:
+    active = [o for o in orders if o.status != "cancelled"]
+    for o in active:
         for line in o.lines:
             totals[(o.fulfilment_date, line.product_id)] = totals.get((o.fulfilment_date, line.product_id), 0) + line.quantity
-    total_text = "; ".join(f"{day_name(d, svc.clock.today())}: {len([o for o in orders if o.fulfilment_date == d])} "
-                           f"orders, {counted(svc.repo, pid, n)} in total" for (d, pid), n in totals.items()
-                           if sum(1 for o in orders if o.fulfilment_date == d for l in o.lines if l.product_id == pid) > 1)
+    total_text = "; ".join(f"{day_name(d, svc.clock.today())}: {len([o for o in active if o.fulfilment_date == d])} "
+                           f"active orders, {counted(svc.repo, pid, n)} in total" for (d, pid), n in totals.items()
+                           if sum(1 for o in active if o.fulfilment_date == d for l in o.lines if l.product_id == pid) > 1)
     return ToolResult(summary="; ".join(parts) + "." + (f" Totals: {total_text}." if total_text else ""), data={"orders": [o.model_dump(mode="json") for o in orders]},
                       source_refs=[f"sales_orders:{o.id}" for o in orders])
 
@@ -1044,6 +1045,66 @@ def get_supplier_summary(svc: "Services", args: SupplierArgs) -> ToolResult:
                       source_refs=refs)
 
 
+# ---- scanned order notes (M5): read back, checked and confirmed by voice ----------------------------------
+
+class DocumentArgs(BaseModel):
+    document_id: str | None = Field(None, description="Document id, e.g. DOC-1A2B3C4D. Default: the latest note to review")
+
+
+@tool("get_scanned_note", "The latest scanned order note (or one by id): the order it would create and any field "
+      "the owner must check (low confidence, missing, unknown product, past date, possible duplicate).", DocumentArgs)
+def get_scanned_note(svc: "Services", args: DocumentArgs) -> ToolResult:
+    from ..documents import service as documents
+
+    doc = documents.get(svc, args.document_id) if args.document_id else documents.latest(svc)
+    if doc is None:
+        return ToolResult(summary="No scanned note is waiting for review.", data={})
+    return ToolResult(summary=documents.facts(svc, doc), data=doc.model_dump(mode="json"),
+                      source_refs=[f"documents:{doc.id}"])
+
+
+class ProposeNoteArgs(BaseModel):
+    document_id: str | None = Field(None, description="Document id. Default: the latest note to review")
+    customer: str | None = Field(None, max_length=80, description="Only if the owner corrected or confirmed it")
+    product_id: str | None = Field(None, description="Only if the owner corrected or confirmed it")
+    quantity: int | None = Field(None, gt=0, le=10000, description="Only if the owner corrected or confirmed it")
+    fulfilment_date: str | None = Field(None, description="today, tomorrow, a weekday or YYYY-MM-DD; only if corrected")
+    fulfilment_time: str | None = Field(None, max_length=10, description="HH:MM; only if corrected or confirmed")
+
+
+@tool("propose_order_from_note",
+      "Step 1 of adding the order a scanned note describes. Pass any field the owner corrected or confirmed by voice. "
+      "Returns a pending_action_id; confirm only after the owner says yes.", ProposeNoteArgs, writes=True)
+def propose_order_from_note(svc: "Services", args: ProposeNoteArgs) -> ToolResult:
+    from ..documents import service as documents
+
+    doc = documents.get(svc, args.document_id) if args.document_id else documents.latest(svc)
+    if doc is None:
+        raise BusinessDataError("No scanned note is waiting for review")
+    changes = {k: v for k, v in {"customer_name": args.customer, "product_description": args.product_id,
+                                 "quantity": args.quantity, "fulfilment_day": args.fulfilment_date,
+                                 "fulfilment_time": args.fulfilment_time}.items() if v is not None}
+    if changes and doc.status != "imported":
+        doc = documents.review(svc, doc.id, changes)
+    doc, payload = documents.propose_import(svc, doc.id)
+    if payload is None:
+        return ToolResult(summary=f"Nothing to add: {doc.id} is already imported as order {doc.order_id}.",
+                          data={"order_id": doc.order_id}, source_refs=[f"documents:{doc.id}"])
+    due = day_name(date.fromisoformat(payload["fulfilment_date"]), svc.clock.today())
+    what = counted(svc.repo, payload["product_id"], payload["quantity"])
+    readback = f"Add the order from the scanned note: {what} for {payload['customer_name']}, due {due}?"
+    action = svc.actions.propose("create_order", payload, readback)
+    facts = [f"From scanned note {doc.id}" + (" (sample extraction, not OCR)" if doc.sample else ""),
+             f"Customer: {payload['customer_name']}" + (" (new customer)" if payload["new_customer"] else ""),
+             f"Order: {what}", f"Due: {due}" + (f" at {payload['fulfilment_time']}" if payload["fulfilment_time"] else "")]
+    if payload["possible_duplicate"]:
+        facts.append(f"WARNING: this looks like a duplicate of {payload['possible_duplicate']}; ask if it is a repeat")
+    return ToolResult(summary=f"{ASK_OWNER} " + ". ".join(facts) + ".",
+                      data={"pending_action_id": action.id, "readback": readback, "kind": "create_order",
+                            "expires_at": action.expires_at.isoformat()} | payload,
+                      source_refs=[f"documents:{doc.id}"])
+
+
 class ConfirmArgs(BaseModel):
     pending_action_id: str = Field(..., description="The id returned by a propose_* tool")
 
@@ -1171,6 +1232,9 @@ def _confirm_order(svc: "Services", action, now: datetime) -> ToolResult:
     repo, today, p = svc.repo, svc.clock.today(), action.payload
     if action.kind == "create_order":
         order = orders_service.apply_create(repo, p, now)
+        if p.get("source_document_id"):
+            from ..documents import service as documents
+            documents.mark_imported(svc, p["source_document_id"], order.id)
         done = (f"Added order {order.id}: {join_list([counted(repo, l.product_id, l.quantity) for l in order.lines])} "
                 f"for {order.customer_name}, due {day_name(order.fulfilment_date, today)}.")
         event_type, dates = "order.created", [order.fulfilment_date]

@@ -18,6 +18,11 @@ def capabilities() -> dict:
             "reason": None if settings.voice_configured else "GEMINI_API_KEY not set",
         },
         "google_sheets": {"configured": settings.sheets_configured},
+        "documents": {
+            "provider": "sarvam_document_ai" if settings.sarvam_configured else "sample_extraction",
+            "configured": settings.sarvam_configured,
+            "reason": None if settings.sarvam_configured else "SARVAM_API_KEY not set: scanned notes use a labelled sample",
+        },
         "keyless_demo": True,
     }
 

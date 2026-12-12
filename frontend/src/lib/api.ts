@@ -186,6 +186,31 @@ export interface ClockResult {
   check: { alerts: Alert[] };
 }
 
+export interface DocField {
+  value: string | number | null;
+  confidence: number | null;
+  region: number[] | null;
+  reviewed: boolean;
+}
+
+/** A scanned order note: upload -> processing -> needs_review -> approved -> imported | rejected | failed. */
+export interface ScannedNote {
+  id: string;
+  filename: string;
+  mime: string;
+  status: "uploaded" | "processing" | "needs_review" | "approved" | "imported" | "rejected" | "failed";
+  provider: string | null;
+  sample: boolean;
+  fallback_reason: string | null;
+  fields: Record<string, DocField>;
+  error: string | null;
+  order_id: string | null;
+  order: { customer?: string | null; product_id?: string | null; quantity?: number | null;
+           fulfilment_date?: string | null; fulfilment_time?: string | null };
+  issues: { field: string; reason: string }[];
+  duplicate_of: string | null;
+}
+
 export class ApiError extends Error {}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -219,4 +244,15 @@ export const api = {
   jumpPastDeadline: () => post<ClockResult>("/api/demo/clock", { past_deadline: true }),
   reset: () => post<{ ok: boolean }>("/api/demo/reset"),
   readAlert: (id: number) => post<{ ok: boolean }>(`/api/alerts/${id}/read`),
+  uploadNote: (file: Blob, name: string) =>
+    request<{ document: ScannedNote; reused: boolean }>("/api/documents", {
+      method: "POST", body: file, headers: { "content-type": file.type || "image/jpeg", "x-filename": name } }),
+  note: (id: string) => request<ScannedNote>(`/api/documents/${id}`),
+  reviewNote: (id: string, body: { fields?: Record<string, unknown>; reject?: boolean }) =>
+    request<ScannedNote>(`/api/documents/${id}/review`, { method: "PATCH", body: JSON.stringify(body) }),
+  importNote: (id: string) =>
+    post<{ ok: boolean; summary: string; data: { pending_action_id?: string; readback?: string; order_id?: string } }>(
+      `/api/documents/${id}/import`),
+  confirmAction: (id: string) => post<{ ok: boolean; summary: string }>(`/api/actions/${id}/confirm`),
+  cancelAction: (id: string) => post<{ ok: boolean; summary: string }>(`/api/actions/${id}/cancel`),
 };

@@ -95,6 +95,15 @@ class LiveRelay:
         facts = alert.get("data", {}).get("message_en") or alert.get("message", "")
         await self.send_text(f"[SYSTEM ALERT] {facts} Tell the owner now, briefly, in the language they were last using.", system=True)
 
+    async def inject_document(self, doc_id: str, facts: str) -> None:
+        """A scanned note finished extracting: Ceevaa reads it back and asks for the yes, by voice."""
+        if doc_id in self.spoken_alerts:
+            return
+        self.spoken_alerts.add(doc_id)
+        await self.send_text(f"[SCANNED NOTE] {facts} Read the order back to the owner briefly, in the language they "
+                             "were last using; ask about anything marked CHECK; then call propose_order_from_note.",
+                             system=True)
+
     # ---- Gemini -> browser ------------------------------------------------------------------
     async def handle(self, msg: Any) -> None:
         if getattr(msg, "tool_call", None):
@@ -323,6 +332,15 @@ async def pump_browser(relay: LiveRelay, receive: Callable[[], Awaitable[dict[st
                 alert = next((a for a in relay.svc.alerts.list() if a.id == data.get("alert_id")), None)
                 if alert is not None:
                     await relay.inject_alert(alert.model_dump(mode="json"))
+            elif kind == "document" and data.get("document_id"):
+                # Only the id comes from the browser; the facts are the server's own record.
+                from ..documents import service as documents
+                try:
+                    doc = documents.get(relay.svc, str(data["document_id"]))
+                except Exception:  # unknown id: nothing to read
+                    continue
+                if doc.status in ("needs_review", "approved"):
+                    await relay.inject_document(doc.id, documents.facts(relay.svc, doc))
             elif kind == "audio_end":
                 await relay.send_audio_end()
             elif kind == "end":
@@ -334,3 +352,5 @@ async def pump_alerts(relay: LiveRelay, queue: asyncio.Queue) -> None:
         event = await queue.get()
         if event.get("type") == "alert.created":
             await relay.inject_alert(event["alert"])
+        elif event.get("type") == "document.ready":
+            await relay.inject_document(event["document"]["id"], event.get("facts", ""))

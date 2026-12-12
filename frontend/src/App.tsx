@@ -6,6 +6,7 @@ import { Composer } from "./components/Composer";
 import { ConversationList } from "./components/ConversationList";
 import { GuidedActions, type GuidedStep } from "./components/GuidedActions";
 import { ExampleQuestions } from "./components/ExampleQuestions";
+import { Digitise } from "./components/Digitise";
 import { Header } from "./components/Header";
 import { KeyIcon } from "./components/Icons";
 import { MicButton } from "./components/MicButton";
@@ -22,6 +23,7 @@ import {
   type ConversationSummary,
   type DemoState,
   type Intent,
+  type ScannedNote,
   api,
 } from "./lib/api";
 import { conversationReducer, initialConversation, needsNewConversation } from "./lib/conversation";
@@ -104,7 +106,10 @@ export default function App() {
     [speech],
   );
 
+  const [scanOpen, setScanOpen] = useState(false);
+  const [pushedNote, setPushedNote] = useState<ScannedNote | null>(null);
   const link = useEvents((event: AppEvent) => {
+    if (event.type === "document.ready") setPushedNote(event.document);
     if (event.type === "alert.created") announce(event.alert);
     if (event.type === "state.changed" || event.type === "clock.changed" || event.type === "alert.created") void refresh();
     if (event.type === "conversations.changed") {
@@ -255,6 +260,15 @@ export default function App() {
     });
   };
 
+  // A scanned note is ready: key mode reads it back by voice (an open session hears it from the server;
+  // otherwise a session opens with it, as for alerts). Without a key, the card's buttons are the path.
+  const readNoteAloud = (note: ScannedNote) => {
+    if (!liveMode || live.active || document.visibilityState !== "visible") return;
+    void micPermission().then((permission) => {
+      if (permission !== "denied" && !live.active) startLive({ documentId: note.id });
+    });
+  };
+
   const onMic = () => {
     speech.stop(); // a tap always silences Ceevaa
     setInterim("");
@@ -399,6 +413,12 @@ export default function App() {
 
           {state.supplier_draft && <SupplierDraftCard draft={state.supplier_draft} />}
 
+          {scanOpen && (
+            <div className="mt-3 shrink-0">
+              <Digitise pushed={pushedNote} onImported={() => void refresh()} onReady={readNoteAloud} />
+            </div>
+          )}
+
           {current?.past && (
             <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">
               <span>Past conversation · speak to continue it here</span>
@@ -431,9 +451,12 @@ export default function App() {
                 <Composer disabled={conv.busy} onSend={(text) => say(text, () => void run(text, { message: text }))} />
               </div>
             ) : (
-              <button onClick={() => setTyping(true)} className="mx-auto block py-2 text-xs text-muted hover:text-ink">
-                ⌨ Type instead
-              </button>
+              <div className="flex justify-center gap-4">
+                <button onClick={() => setTyping(true)} className="py-2 text-xs text-muted hover:text-ink">⌨ Type instead</button>
+                <button onClick={() => setScanOpen((o) => !o)} className="py-2 text-xs text-muted hover:text-ink">
+                  📷 {scanOpen ? "Hide scan" : "Scan an order note"}
+                </button>
+              </div>
             )}
           </div>
         </main>

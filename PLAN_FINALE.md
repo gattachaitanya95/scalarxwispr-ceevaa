@@ -292,6 +292,16 @@ Never cut: unit correctness, aggregate engine, idempotency, the real Sarvam extr
 off-script pass, voice confirmation of the scanned note, honest labelling of every fallback.
 No-key mode is not on this list: no further work is planned for it (decision 11).
 
+### To-do, after M5 (owner, 12 Dec)
+- **Languages beyond Hindi, Telugu, Tamil, English.** Replies already mirror any language, but only these four
+  have engine-worded clock times, the business-word table and harness coverage. Free code step: native time
+  phrases and a short word table for Kannada, Malayalam, Marathi and Bengali; tell Marathi from Hindi by words,
+  not script (both Devanagari, so Marathi gets Hindi time phrases today); for an unknown language, a neutral
+  "say times in the owner's language" instead of Hindi phrases. Optional paid check: ~8 text-mode
+  conversations (2 per language), only with the owner's yes.
+- Dialects (Telangana / Rayalaseema Telugu): Gemini understands them; replies are standard Telugu. Harness
+  word lists are standard-language, so dialect replies may be flagged falsely; check by ear, not by score.
+
 ## 3. Points in the blueprint that need care
 
 - **Numbers check out** (verified): 2400/20 = 120; 1200 → 60 → gap 64; +1000 → 110 → gap 14 (280 g); +500 →

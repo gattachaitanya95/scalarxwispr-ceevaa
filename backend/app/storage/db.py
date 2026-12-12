@@ -150,6 +150,12 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- Risk watch: the shortfall last alerted per (day, ingredient); alert again only when it is new or larger.
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, filename TEXT NOT NULL, mime TEXT NOT NULL,
+    path TEXT NOT NULL, status TEXT NOT NULL, provider TEXT, sample INTEGER NOT NULL DEFAULT 0,
+    fallback_reason TEXT, job_id TEXT, raw TEXT, fields TEXT, error TEXT, order_id TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS risk_watch (
     watch_key TEXT PRIMARY KEY, target_date TEXT NOT NULL, ingredient_id TEXT NOT NULL,
     short INTEGER NOT NULL, status TEXT NOT NULL, alert_id INTEGER, updated_at TEXT NOT NULL
@@ -166,7 +172,7 @@ BUSINESS_TABLES = (
 # Prototype (schema 1) tables, dropped when an old Docker volume is opened.
 LEGACY_TABLES = ("recipes", "ingredients", "orders", "purchases")
 # Assistant state cleared on demo reset (preferences survive).
-ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages", "conversations", "risk_watch")
+ASSISTANT_TABLES = ("pending_actions", "alerts", "commitments", "messages", "conversations", "risk_watch", "documents")
 
 # Columns added after the first release; existing Docker volumes are migrated in place.
 MIGRATIONS = (("pending_actions", "conversation_id", "TEXT"), ("pending_actions", "turn_id", "TEXT"),

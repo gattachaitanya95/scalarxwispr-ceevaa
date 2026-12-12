@@ -86,7 +86,7 @@ def conversation_messages(conversation_id: str, svc: Services = Depends(get_serv
 WRITE_TOOLS = {"confirm_pending_action", "create_monitoring_commitment", "cancel_pending_action",
                "propose_inventory_consumption", "propose_purchase_receipt", "propose_sales_order",
                "propose_order_update", "propose_order_cancellation", "propose_purchase_order",
-               "propose_invoice_draft"}
+               "propose_invoice_draft", "propose_order_from_note"}
 
 
 class ConsumeRequest(BaseModel):

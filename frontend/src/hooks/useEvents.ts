@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Alert } from "../lib/api";
+import type { Alert, ScannedNote } from "../lib/api";
 
 export type AppEvent =
   | { type: "hello"; mode: string }
@@ -7,6 +7,7 @@ export type AppEvent =
   | { type: "state.changed"; reason: string }
   | { type: "clock.changed"; now: string }
   | { type: "conversations.changed"; id: string; captions?: boolean }
+  | { type: "document.ready"; document: ScannedNote; facts: string }
   | { type: "pong" };
 
 export type LinkState = "connecting" | "open" | "reconnecting";

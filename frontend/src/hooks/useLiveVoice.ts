@@ -17,7 +17,7 @@ export type LiveEvent =
 export type LiveStatus = "idle" | "connecting" | "live" | "error";
 
 /** What to send as soon as a session opened for it is ready. */
-export type LiveFirst = { text: string } | { alertId: number };
+export type LiveFirst = { text: string } | { alertId: number } | { documentId: string };
 
 const log = (...args: unknown[]) => console.debug("[ceevaa:live]", ...args);
 
@@ -64,7 +64,9 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
   const start = useCallback(
     async (conversationId: string | null, resume: boolean, first?: LiveFirst) => {
       setError(null);
-      queued.current = !first ? [] : "text" in first ? [{ type: "text", text: first.text }] : [{ type: "alert", alert_id: first.alertId }];
+      queued.current = !first ? [] : "text" in first ? [{ type: "text", text: first.text }]
+        : "documentId" in first ? [{ type: "document", document_id: first.documentId }]
+        : [{ type: "alert", alert_id: first.alertId }];
       setStatus("connecting");
       try {
         // Create audio contexts inside the tap so browsers allow playback.

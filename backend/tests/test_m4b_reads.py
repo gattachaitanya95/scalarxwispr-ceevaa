@@ -46,5 +46,9 @@ def test_engine_states_totals_and_unit_prices_so_the_model_never_adds_up(svc):
                                             "fulfilment_date": "tomorrow"})
     execute(svc, "confirm_pending_action", {"pending_action_id": p.data["pending_action_id"]})
     orders = execute(svc, "get_sales_orders", {"fulfilment_date": "tomorrow"}).summary
-    assert orders.endswith("Totals: tomorrow: 3 orders, 124 cupcakes in total.")
+    assert orders.endswith("Totals: tomorrow: 3 active orders, 124 cupcakes in total.")
+    cancel = execute(svc, "propose_order_cancellation", {"order_id": "SO-SUN-001"})
+    execute(svc, "confirm_pending_action", {"pending_action_id": cancel.data["pending_action_id"]})
+    after = execute(svc, "get_sales_orders", {"fulfilment_date": "tomorrow"}).summary
+    assert "(cancelled)" in after and after.endswith("Totals: tomorrow: 2 active orders, 24 cupcakes in total.")
     assert "at ₹80 each" in execute(svc, "get_sales_summary", {"days": 7}).summary
