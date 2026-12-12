@@ -50,6 +50,13 @@ function formatQty(value: number, item: string): string {
 }
 
 /** Persisted in-app notifications: alerts survive a closed session and show on the next visit. */
+/** What the card shows: a risk alert's own message (the engine's risk sentence); a delivery alert's engine
+ * wording. Never the instructions the voice model gets. */
+export function alertText(a: Alert): string {
+  if (a.data?.kind === "risk") return a.message;
+  return (a.data?.message_en as string | undefined) ?? a.message;
+}
+
 export function AlertList({ alerts, onRead, watching = false }: { alerts: Alert[]; onRead: (id: number) => void; watching?: boolean }) {
   if (alerts.length === 0) {
     return (
@@ -68,10 +75,14 @@ export function AlertList({ alerts, onRead, watching = false }: { alerts: Alert[
             <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[a.severity]}`} />
             <span className="text-sm font-semibold">{a.title}</span>
           </div>
-          <p className="mt-1.5 text-sm leading-relaxed">{a.message}</p>
+          {/* The engine's own words (the same facts Ceevaa speaks); older alerts fall back to their message. */}
+          <p className="mt-1.5 text-sm leading-relaxed">{alertText(a)}</p>
           <div className="mt-2 flex items-center justify-between text-xs text-muted">
-            <span>{dayLabel(a.created_at)}, {clockTime(a.created_at)}</span>
-            {a.read_at ? <span>Handled</span> : (
+            <span>
+              {dayLabel(a.created_at)}, {clockTime(a.created_at)}
+              {typeof a.data?.purchase_id === "string" && <> · {a.data.purchase_id as string}</>}
+            </span>
+            {a.read_at ? <span>{a.data?.told_in_reply ? "Told in the reply" : "Handled"}</span> : (
               <button className="font-semibold text-accent hover:underline" onClick={() => onRead(a.id)}>Mark as read</button>
             )}
           </div>

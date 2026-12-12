@@ -126,6 +126,9 @@ export interface DemoState {
   movements: Movement[];
   commitments: Commitment[];
   risks?: { item: string; short: string; target_date: string }[];
+  /** The fulfilment engine's own risk sentence for today/tomorrow ("" when nothing is short). */
+  risk?: { level: "ok" | "typical_short" | "booked_short" | "urgent"; text: string };
+  invoices?: { id: string; customer_name: string; sales_order_id: string; subtotal: string; status: string }[];
   alerts: Alert[];
   unread_alerts: number;
   supplier_draft?: SupplierDraft | null;

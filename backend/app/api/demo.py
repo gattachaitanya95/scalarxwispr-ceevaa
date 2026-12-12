@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field
 
 from ..agent.tools import declarations
 from ..deps import Services, get_services
-from ..domain.briefing import tomorrow_outlook
+from ..agent.situation import situation
+from ..domain.forecast import weekday_baseline
+from ..domain.fulfilment import assess_fulfilment
 from ..agent.format import qty
 from ..monitoring.checks import run_monitoring
 from ..monitoring.risk_watch import risk_status
@@ -16,6 +18,29 @@ from ..storage.state import IST
 from .common import capabilities, publish_alerts
 
 router = APIRouter(prefix="/api", tags=["demo"])
+
+
+def outlook(svc: Services) -> tuple[list[dict], dict]:
+    """Tomorrow per product from the fulfilment engine (today's unmade orders and every product's demand share
+    the stock), plus the engine's own risk sentence. The screen shows these numbers, never its own."""
+    repo, today = svc.repo, svc.clock.today()
+    risk = assess_fulfilment(repo, today, today + timedelta(days=1))
+    rows = []
+    for p in risk.products:
+        base = weekday_baseline(repo, p.product_id, risk.target_date)
+        rows.append({
+            "product_id": p.product_id, "target_date": risk.target_date.isoformat(),
+            "booked_units": p.booked, "baseline_units": p.typical,
+            "baseline": {"weekday": base.weekday, "samples": [s.model_dump(mode="json") for s in base.samples]},
+            "capacity_now": p.capacity_now, "capacity_if_pending_arrives": p.capacity_if_arrives,
+            "binding_ingredient": p.binding_ingredient,
+            "booked_covered": p.capacity_now >= p.booked, "booked_shortfall": max(0, p.booked - p.capacity_now),
+            "booked_covered_if_pending_arrives": p.capacity_if_arrives >= p.booked,
+            "gap_now": p.gap_now, "gap_if_pending_arrives": p.gap_if_arrives,
+            "status": "bookings_at_risk" if p.capacity_now < p.booked else "baseline_at_risk" if p.gap_now else "ok",
+        })
+    said = situation(svc, risk)
+    return rows, {"level": said.level, "text": said.say_first if said.level != "ok" else ""}
 
 def business(svc: Services) -> dict:
     s = svc.repo.settings()
@@ -30,6 +55,7 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
     today = svc.clock.today()
     tomorrow = today + timedelta(days=1)
     alerts = svc.alerts.list()
+    products, risk = outlook(svc)
     return {
         "business": business(svc),
         "clock": {"now": svc.clock.now().isoformat(), "today": today.isoformat(),
@@ -41,7 +67,8 @@ def demo_state(svc: Services = Depends(get_services)) -> dict:
         "inventory": [i.model_dump(mode="json") for i in repo.list_ingredients()],
         "orders_today": [o.model_dump(mode="json") for o in repo.list_orders(today) if o.status != "cancelled"],
         "orders_tomorrow": [o.model_dump(mode="json") for o in repo.list_orders(tomorrow, "confirmed")],
-        "outlook": [p.model_dump(mode="json") for p in tomorrow_outlook(repo, today)],
+        "outlook": products,
+        "risk": risk,
         "purchases": [p.model_dump(mode="json") | {"outstanding_g": p.outstanding_g} for p in repo.list_purchases()],
         "movements": [m.model_dump(mode="json") for m in repo.list_movements()][-20:],
         "invoices": [i.model_dump(mode="json") for i in repo.list_invoices()],

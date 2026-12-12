@@ -28,6 +28,12 @@ function productName(state: DemoState, id: string) {
   return name.replace(/\s*\(.*\)/, "");
 }
 
+/** Short label for order rows ("Vanilla Butter Cupcake" -> "cupcake"), so rows do not wrap. */
+export function shortProduct(name: string): string {
+  const words = name.replace(/\s*\(.*\)/, "").trim().split(/\s+/);
+  return (words.length > 2 ? words.slice(-1) : words).join(" ").toLowerCase();
+}
+
 /** Capacity vs demand on one scale: solid = makeable now, light = if pending delivery arrives. */
 function CapacityBar({ o }: { o: Outlook }) {
   const max = Math.max(o.capacity_if_pending_arrives, o.baseline_units, o.booked_units, 1) * 1.08;
@@ -63,8 +69,19 @@ export function BusinessPanel({ state }: { state: DemoState }) {
   const others = state.inventory.filter((i) => i.id !== "butter");
   const watched = new Set(state.commitments.filter((c) => c.status === "active").map((c) => c.purchase_id));
 
+  const short = new Set((state.risks ?? []).map((r) => r.item));
+  const open = state.purchases.filter((p) => p.outstanding_g > 0 && p.status !== "cancelled");
+  const done = state.purchases.filter((p) => !(p.outstanding_g > 0 && p.status !== "cancelled"));
   return (
     <div className="space-y-3">
+      {state.risk?.text && (
+        <section className={`rounded-xl p-3 text-sm leading-relaxed ${state.risk.level === "typical_short" ? "bg-warn-soft" : "bg-crit-soft"}`} role="status">
+          <div className={`label mb-1 ${state.risk.level === "typical_short" ? "text-warn" : "text-crit"}`}>
+            {state.risk.level === "urgent" ? "Today's orders at risk" : "Risk for tomorrow"}
+          </div>
+          <p className="text-ink">{state.risk.text}</p>
+        </section>
+      )}
       {tomorrow && (
         <section className="card p-4">
           <div className="flex items-start justify-between gap-2">
@@ -102,18 +119,15 @@ export function BusinessPanel({ state }: { state: DemoState }) {
             <h3 className="text-base font-bold">Butter</h3>
             <span className="text-xl font-bold tabular-nums">{itemAmount(butter)}</span>
           </div>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-2">
-            <div
-              className={`h-full rounded-full ${butter.on_hand < butter.reorder_level ? "bg-crit" : "bg-accent"}`}
-              style={{ width: `${Math.min(100, (butter.on_hand / 3000) * 100)}%` }}
-            />
+          <div className="mt-1 text-[11px] text-muted">
+            {short.has("butter") ? <span className="text-crit">Short for tomorrow's orders · </span> : null}
+            On hand now; deliveries count only once received
           </div>
-          <div className="mt-1 text-[11px] text-muted">Reorder level {itemAmount(butter, butter.reorder_level)} · pending deliveries not counted</div>
           <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
             {others.map((i) => (
               <li key={i.id} className="flex justify-between">
                 <span className="text-muted">{i.name.replace(/\s*\(.*\)/, "")}</span>
-                <span className={`tabular-nums ${i.on_hand < i.reorder_level ? "text-crit" : ""}`}>{itemAmount(i)}</span>
+                <span className={`tabular-nums ${short.has(i.id) ? "text-crit" : ""}`}>{itemAmount(i)}</span>
               </li>
             ))}
           </ul>
@@ -121,18 +135,16 @@ export function BusinessPanel({ state }: { state: DemoState }) {
       )}
 
       <section className="card p-4">
-        <div className="label mb-2">Supplier deliveries</div>
+        <div className="label mb-2">Supplier deliveries · {open.length} open</div>
         <ul className="space-y-2">
-          {state.purchases.map((p) => (
+          {[...open, ...done].map((p) => (
             <li key={p.id} className="flex items-center gap-3 rounded-xl bg-surface-2 px-3 py-2">
               <TruckIcon className="h-4 w-4 text-muted" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold">
-                  {p.supplier_name} · {amount(state, p.ingredient_id, p.ordered_g)} {p.ingredient_id}
-                </div>
+                <div className="truncate text-sm font-semibold">{p.supplier_name}</div>
                 <div className="text-[11px] text-muted">
-                  {p.id} · due {dayLabel(p.expected_at)}, {clockTime(p.expected_at)}
-                  {p.received_g > 0 && p.status !== "received" ? ` · ${amount(state, p.ingredient_id, p.received_g)} received` : ""}
+                  {amount(state, p.ingredient_id, p.ordered_g)} {p.ingredient_id} · {p.id} · due {dayLabel(p.expected_at)}, {clockTime(p.expected_at)}
+                  {p.outstanding_g > 0 && p.received_g > 0 ? ` · ${amount(state, p.ingredient_id, p.outstanding_g)} still to come` : ""}
                 </div>
               </div>
               <div className="flex flex-col items-end gap-1">
@@ -158,7 +170,7 @@ export function BusinessPanel({ state }: { state: DemoState }) {
               <span className="min-w-0">{o.customer}</span>
               <span className="flex shrink-0 items-center gap-2">
                 <span className="tabular-nums text-muted">
-                  {o.quantity} × {productName(state, o.product_id).toLowerCase()}
+                  {o.quantity} × {shortProduct(productName(state, o.product_id))}
                 </span>
                 {ORDER_STATUS[o.status] && (
                   <span className={`chip !py-0.5 text-[10px] ${ORDER_STATUS[o.status].cls}`}>{ORDER_STATUS[o.status].label}</span>
@@ -182,7 +194,7 @@ export function BusinessPanel({ state }: { state: DemoState }) {
                   <span className="block text-[11px] text-muted">{o.id}{o.fulfilment_time ? ` · ${o.fulfilment_time}` : ""}</span>
                 </span>
                 <span className="text-right tabular-nums text-muted">
-                  {o.quantity} × {productName(state, o.product_id).toLowerCase()}
+                  {o.quantity} × {shortProduct(productName(state, o.product_id))}
                 </span>
               </li>
             ))}
@@ -208,6 +220,27 @@ export function BusinessPanel({ state }: { state: DemoState }) {
           </ul>
         </section>
       )}
+      {(state.invoices?.length ?? 0) > 0 && (
+        <section className="card p-4">
+          <div className="label mb-2">Invoice drafts</div>
+          <ul className="space-y-2 text-sm">
+            {state.invoices!.map((i) => (
+              <li key={i.id} className="flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2">
+                <span className="min-w-0">
+                  <span className="block font-semibold">{i.customer_name}</span>
+                  <span className="block text-[11px] text-muted">{i.id} · order {i.sales_order_id} · {i.status}, not sent · no GST</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-2">
+                  <span className="tabular-nums">₹{Number(i.subtotal).toLocaleString("en-IN")}</span>
+                  <a href={`/api/invoices/${i.id}/pdf`} target="_blank" rel="noreferrer"
+                    className="chip !py-0.5 bg-surface text-accent hover:underline">PDF</a>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <p className="px-1 text-[11px] text-muted">
         Data source:{" "}
         {state.capabilities.business_data_provider === "local"

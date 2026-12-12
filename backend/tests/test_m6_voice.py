@@ -36,3 +36,19 @@ def test_prompt_answers_the_judge_prompts(svc):
     assert "the typical figure already includes orders; demand is the larger of the two" in prompt
     assert "suppliers sell whole packs" in prompt
     assert "say Ceevaa cannot send invoices" in prompt
+
+
+def test_overview_numbers_are_the_engines_even_when_products_share_butter(svc):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    _yes(svc, execute(svc, "propose_sales_order", {"customer": "Sunrise School", "product_id": "cupcake",
+                                                   "quantity": 100, "fulfilment_date": "tomorrow"}))
+    _yes(svc, execute(svc, "propose_sales_order", {"customer": "Priya", "product_id": "cake_1kg", "quantity": 4,
+                                                   "fulfilment_date": "tomorrow"}))
+    risk = execute(svc, "assess_fulfilment_risk", {}).summary
+    with TestClient(app) as client:
+        state = client.get("/api/demo/state").json()
+    cupcake = next(o for o in state["outlook"] if o["product_id"] == "cupcake")
+    assert f"only {cupcake['capacity_now']} of the 124 booked cupcakes" in risk  # same number on screen and in voice
+    assert cupcake["status"] == "bookings_at_risk" and state["risk"]["text"].startswith("Tomorrow:")
