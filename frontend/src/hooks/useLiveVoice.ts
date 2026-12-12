@@ -29,6 +29,7 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
   const [status, setStatus] = useState<LiveStatus>("idle");
   const [speaking, setSpeaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [micOff, setMicOff] = useState(false); // session running typed-only (mic blocked or missing)
   const ws = useRef<WebSocket | null>(null);
   const player = useRef<PcmPlayer | null>(null);
   const mic = useRef<{ stream: MediaStream; ctx: AudioContext } | null>(null);
@@ -74,15 +75,25 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
         player.current.onActiveChange = setSpeaking;
         await player.current.resume();
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-        const ctx = new AudioContext();
-        await ctx.audioWorklet.addModule("/worklets/pcm-capture.js");
-        const source = ctx.createMediaStreamSource(stream);
-        const capture = new AudioWorkletNode(ctx, "pcm-capture");
-        source.connect(capture);
-        mic.current = { stream, ctx };
+        // The mic is optional when the session starts from typed text, a scan or an alert: Ceevaa still replies
+        // aloud and the owner types. Only a mic tap needs the mic.
+        let capture: AudioWorkletNode | null = null;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
+          const ctx = new AudioContext();
+          await ctx.audioWorklet.addModule("/worklets/pcm-capture.js");
+          const source = ctx.createMediaStreamSource(stream);
+          capture = new AudioWorkletNode(ctx, "pcm-capture");
+          source.connect(capture);
+          mic.current = { stream, ctx };
+          setMicOff(false);
+        } catch (e) {
+          if (!first) throw e;
+          log("no mic; continuing typed-only", e);
+          setMicOff(true);
+        }
 
         const res = await fetch("/api/voice/session", {
           method: "POST",
@@ -99,7 +110,7 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
 
         const gate = new EchoGate();
         const silence = new Int16Array(640).buffer;
-        capture.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
+        if (capture) capture.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
           if (socket.readyState !== WebSocket.OPEN) return;
           const playing = player.current?.isActive() ?? false;
           const pass = gate.pass(rms(new Int16Array(e.data)), playing, performance.now());
@@ -165,5 +176,5 @@ export function useLiveVoice(onEvent: (event: LiveEvent) => void) {
 
   useEffect(() => () => void cleanup(), [cleanup]);
 
-  return { status, active: status === "live" || status === "connecting", speaking, error, start, stop, sendText, silence };
+  return { status, active: status === "live" || status === "connecting", speaking, error, micOff, start, stop, sendText, silence };
 }

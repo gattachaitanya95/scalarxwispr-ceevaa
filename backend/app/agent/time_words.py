@@ -19,18 +19,44 @@ TAMIL_HALF = ["pannendarai", "onnarai", "rendarai", "moonarai", "naalarai", "anc
 
 DAY = {"hi": {"today": "aaj", "tomorrow": "kal"}, "te": {"today": "ivvala", "tomorrow": "repu"},
        "ta": {"today": "indru", "tomorrow": "naalai"}}
-LANGUAGE = {"hi": "Hindi", "te": "Telugu", "ta": "Tamil"}
+LANGUAGE = {"hi": "Hindi", "te": "Telugu", "ta": "Tamil"}  # languages with engine-worded clock times
+# Every Indian script the owner's speech transcript can arrive in (Devanagari is taken as Hindi).
+SCRIPTS = {"te": ("Telugu", r"[\u0C00-\u0C7F]"), "ta": ("Tamil", r"[\u0B80-\u0BFF]"), "hi": ("Hindi", r"[\u0900-\u097F]"),
+           "kn": ("Kannada", r"[\u0C80-\u0CFF]"), "ml": ("Malayalam", r"[\u0D00-\u0D7F]"),
+           "bn": ("Bengali", r"[\u0980-\u09FF]"), "gu": ("Gujarati", r"[\u0A80-\u0AFF]"),
+           "pa": ("Punjabi", r"[\u0A00-\u0A7F]"), "or": ("Odia", r"[\u0B00-\u0B7F]")}
+NAMES = {code: name for code, (name, _) in SCRIPTS.items()}
 
 
 def detect_language(text: str) -> str | None:
     """From the script of the owner's speech transcript; None for Latin text (could be any language)."""
-    if re.search(r"[ఀ-౿]", text):
-        return "te"
-    if re.search(r"[஀-௿]", text):
-        return "ta"
-    if re.search(r"[ऀ-ॿ]", text):
-        return "hi"
+    for code, (_, script) in SCRIPTS.items():
+        if re.search(script, text):
+            return code
     return None
+
+
+def owner_language(text: str, previous: str | None) -> str | None:
+    """The reply language after the owner says `text`: an Indian script decides it; a Latin sentence of three or
+    more words (English, or Roman-letter speech) clears it, so the prompt's own rule decides; a short Latin
+    word ("haan", "Yes, confirm") or nothing keeps the previous one."""
+    text = text.strip()
+    if not text:
+        return previous
+    found = detect_language(text)
+    if found:
+        return found
+    return None if len(re.findall(r"[A-Za-z]+", text)) >= 3 else previous
+
+
+def language_guide(lang: str | None) -> str:
+    """' Reply in Tamil: ...' for a detected Indian-script language, else ''. Comes first, before the number and
+    time guides, so their English words are never taken as the reply language."""
+    if lang not in NAMES:
+        return ""
+    name = NAMES[lang]
+    return (f" [Reply language: {name}. The owner spoke {name}; say every sentence of this reply in {name}, "
+            f"not English. Only the counts and amounts below are said in English words.]")
 
 
 def _part(hour24: int, lang: str) -> str:
@@ -117,7 +143,7 @@ _NOT_QUANTITY = re.compile(r"\b[A-Z]+(?:-[A-Z0-9]+)+\b|\b\d{1,2}:\d{2}(?::\d{2})
 def number_guide(summary: str, lang: str | None) -> str:
     """'Say these numbers in English words exactly: 110 = "one hundred ten"; ...' for an Indian-language
     reply (the voice model otherwise mixes languages: "ondla padh" for 110)."""
-    if lang not in LANGUAGE:
+    if lang not in NAMES:
         return ""
     text = _NOT_QUANTITY.sub(" ", summary).replace(",", "")
     seen: dict[str, str] = {}
@@ -129,5 +155,5 @@ def number_guide(summary: str, lang: str | None) -> str:
         seen.setdefault(token, english_words(value))
     if not seen:
         return ""
-    return (" Say these numbers in English words exactly as written here (never in " + LANGUAGE[lang]
-            + " or another language): " + "; ".join(f'{k} = "{v}"' for k, v in seen.items()) + ".")
+    return (" Inside the " + NAMES[lang] + " reply, say only these numbers in English words, exactly as written "
+            "here: " + "; ".join(f'{k} = "{v}"' for k, v in seen.items()) + ".")

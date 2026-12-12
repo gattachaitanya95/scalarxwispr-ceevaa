@@ -51,6 +51,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [tab, setTab] = useState<SidebarTab>("overview");
   const [typing, setTyping] = useState(false);
+  // Any voice failure (mic denied, live voice error) opens the typing box: the owner is never stuck.
   const [showSources, setShowSources] = useState(false);
   const [interim, setInterim] = useState("");
   const speech = useSpeech();
@@ -288,6 +289,10 @@ export default function App() {
    * One engine per mode. With a Gemini key, typed text, chips and story prompts always go to Gemini:
    * into the open live session, or they open one. Keyless, they go to the template engine (/api/chat).
    */
+  useEffect(() => {
+    if (live.error || mic.error || live.micOff) setTyping(true);
+  }, [live.error, mic.error, live.micOff]);
+
   const say = (text: string, keyless: () => void) => {
     if (!liveMode) return keyless();
     speech.stop();
@@ -403,7 +408,14 @@ export default function App() {
           </div>
 
           {(live.error || mic.error) && (
-            <p className="mt-2 text-center text-sm font-medium text-crit" role="alert">{live.error || mic.error}</p>
+            <p className="mt-2 text-center text-sm font-medium text-crit" role="alert">
+              {live.error || mic.error} You can type instead below.
+            </p>
+          )}
+          {live.active && live.micOff && (
+            <p className="mt-2 text-center text-xs text-warn" role="status">
+              Mic is off (blocked or missing): Ceevaa still answers aloud; type your messages below.
+            </p>
           )}
           {!voice.configured && !hasSession && (
             <button onClick={() => openSidebar("demo")} className="mx-auto mb-4 inline-flex items-center gap-1.5 text-xs text-muted hover:text-ink">

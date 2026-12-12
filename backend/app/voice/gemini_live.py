@@ -25,7 +25,7 @@ from ..agent.tools import REGISTRY, ToolResult, execute
 from ..config import settings
 from ..storage.actions import current_conversation, current_turn
 from ..storage.state import Conversation
-from ..agent.time_words import detect_language, number_guide, time_guide
+from ..agent.time_words import language_guide, number_guide, owner_language, time_guide
 from .romanize import needs_romanizing
 
 if TYPE_CHECKING:
@@ -163,9 +163,11 @@ class LiveRelay:
             log.info("tool %s %s -> ok=%s: %s", fc.name, args, result.ok, result.summary[:400])
             self.evidence.append(evidence_entry(fc.name, args, result))
             # The engine, not the model, words clock times in the owner's language.
-            self.owner_lang = detect_language(self.owner_text) or self.owner_lang
+            # The reply language is stated first: the guides' English numbers must not pull the reply into English.
+            self.owner_lang = owner_language(self.owner_text or self.typed_text or "", self.owner_lang)
             payload: dict[str, Any] = {"ok": result.ok,
-                                       "summary": result.summary + time_guide(result.summary, self.owner_lang)
+                                       "summary": result.summary + language_guide(self.owner_lang)
+                                       + time_guide(result.summary, self.owner_lang)
                                        + number_guide(result.summary, self.owner_lang)}
             # Only propose_* creates a proposal; confirm/cancel results also carry the id but RESOLVE it.
             if fc.name.startswith("propose_") and "pending_action_id" in result.data:

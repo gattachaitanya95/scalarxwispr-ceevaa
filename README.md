@@ -1,167 +1,136 @@
-# Ceevaa: a real-time voice business assistant
+# Ceevaa: a real-time voice business operator
 
-> Talk to your business in your own language. Ceevaa reads your real records, confirms before it changes anything,
-> works out the knock-on effects nobody asked about, and keeps an eye on supplier promises.
+> Talk to your business in your own language, with your hands full. Ceevaa reads your real records, confirms
+> before it changes anything, works out the knock-on effects nobody asked about, and keeps an eye on supplier
+> promises.
 
 Demo business: **Sweet Crumbs Bakery, Hyderabad** (fictional). The demo runs on a clearly labelled **simulated
-clock: Tuesday 8 December 2026, from 08:00 IST** (so tomorrow is a Wednesday and the 8-Wednesday comparison is
-exact). Reset returns to 08:00 on that day. Set `DEMO_CLOCK_MODE=real` to run on today's real date instead.
+clock: Tuesday 8 December 2026, from 08:00 IST**, so tomorrow is a Wednesday and the 8-Wednesday comparison is
+exact. **Reset** (sidebar → Demo) returns to 08:00 on that day. `DEMO_CLOCK_MODE=real` uses today's date.
 
 ## Quick start
 
 ```bash
+cp .env.example .env        # optional: GEMINI_API_KEY for live voice, SARVAM_API_KEY for scanned notes
 docker compose up --build
 ```
 
-Open **http://localhost:3000** in **Chrome or Edge**. No `.env` file and no API keys are needed.
+Open **http://localhost:3000** in **Chrome or Edge**. Without any key the app still runs: a labelled keyless
+demo with browser speech and the guided story phrases. API docs: http://localhost:3000/api/docs.
 
-For **live AI voice** (Gemini Live), add a key and rebuild:
+## The finale story (by voice, one session)
 
-```bash
-cp .env.example .env        # then set GEMINI_API_KEY=...
-docker compose up --build
-```
+Every number below is computed live by the engine from the data; the voice only reads it out. Tap
+**Why this number?** under any reply to see the calculation, the data it used and the stock log.
 
-The *“Browser speech · not AI”* label under the mic then disappears, and you can speak in any language.
-
-- Interactive API docs: http://localhost:3000/api/docs
-- Start over any time with **Reset demo** (sidebar → Demo), or `docker compose down -v` for a fresh volume
-
-## The screen
-
-Voice-first: one big mic, and the session captions below it. Everything else (tomorrow's outlook, stock,
-deliveries, alerts, demo controls) is in the **sidebar** (top-right button, with the unread-alert badge).
-
-## Conversations
-
-Business data (stock, watches, alerts) is shared; transcripts are separate conversations, listed in the
-left **history** panel (grouped Today / Yesterday / Earlier, titled by your first sentence).
-
-- A new conversation starts on page load or refresh, after 30 minutes of silence, on a new day, or with
-  **New conversation**. It is created on your first words, so empty ones never appear.
-- Opening a past conversation shows it read-only; speaking continues it, but any unconfirmed change from it
-  has expired (a “haan” can never confirm something proposed in another conversation).
-- Alerts that fire while nobody is talking wait in the inbox and open the next conversation.
-
-## Try the story (about 2 minutes, with or without a key)
-
-Tap the mic and speak, use **Type instead**, or tap the **Story prompts** in sidebar → Demo.
-Every number is computed live from the data; nothing is scripted. Keyless mode understands these phrases;
-with a Gemini key you can say them any way you like.
-
-| Step | Say (or type) | Expected result |
+| Scene | Say (any language; Hindi shown) | What happens |
 |---|---|---|
-| 1 | “Good morning, aaj ka business update” | 3 orders today, 24 cupcakes booked tomorrow, butter 2.4 kg, Lakshmi Dairy's 1 kg due today, *no shortage* (capacity 120 > typical 90) |
-| 2 | “1.2 kg butter use hua bulk cake mein” | Ceevaa reads it back; **nothing changes until you confirm** |
-| 3 | “Haan” | Butter 1.2 kg → can make **60**; ~**30 short** of a typical day; **110** if the pending delivery arrives. Saying haan twice never deducts twice |
-| 4 | “Kal sirf 24 booked hain, worry kyun?” | The 24 booked are covered; the 90 is total sales for that weekday (incl. pre-orders), *not* 90 extra orders |
-| 5 | “Lakshmi Dairy monitor karo, time par nahi aayi toh yaad dilana” | A watch is saved, tied to PO-501 and its promised time |
-| 6 | Sidebar → Demo → **Jump past delivery deadline** | One live alert, spoken: delivery *“abhi tak confirm nahi hui”* (unconfirmed, never “failed”) |
-| 7 | “Haan, aa gayi”, then “haan” | Receipt recorded → butter 2.2 kg → capacity 110 → back on track |
+| 1 | "Aaj ka business update?" | 3 orders today, 24 cupcakes booked tomorrow. Orders only: nothing is short, so no warning |
+| 2 | 📷 **Scan an order note** (`samples/sunrise_note.jpg`) | Sarvam Document AI reads the handwritten note; Ceevaa reads it back (Sunrise School, 100 cupcakes, tomorrow 9 AM, ₹80 each) and adds it only after "haan" |
+| 3 | (in the reply) | 124 booked; a typical Wednesday sells 90, which **already includes** orders, so demand is 124, never 214. Only **120** can be made (**4 short**); Lakshmi Dairy's 1 kg due 6 PM fixes it |
+| 4 | "1.2 kilo butter use hua" → "haan" | Butter 1.2 kg: only **60 of 124** (64 short); even with Lakshmi's delivery **110** (14 short). Offers a backup |
+| 5 | "Butter ka kya karein?" → "City Dairy ne kaha 7 baje" → "haan"; "Sunrise ka invoice bana do" | Short 280 g → City Dairy sells 500 g packs → **1 pack, ₹250**, WhatsApp message drafted for the owner to send. The supplier's promise is recorded and watched. Invoice **draft** ₹8,000, no GST, never sent |
+| 6 | "Lakshmi ki delivery pe nazar rakho" → Demo → **Jump past delivery deadline** | **One** spoken alert: still unconfirmed (never "failed"), with the engine's numbers |
+| 7 | "Lakshmi ki aa gayi" → "haan"; "City Dairy ka bhi aa gaya" → "haan" | 2.2 kg → 110 (14 short), then 2.7 kg → all 124 can be made: risk cleared |
 
-The delivery is due at 6 PM, or 2 hours from now if you start after 4 PM, so the story works at any hour.
-If you name a time that has already passed (“chhe baje tak” at 10 PM), Ceevaa says so and offers the supplier's
-promised time instead of raising the alert straight away.
-Variations: “200 g butter use hua cake ke liye” (no risk) or “2 kg butter use hua” (bookings at risk → **critical** alert).
+Checklist with every expected number: [TEST_CASES_M6.md](TEST_CASES_M6.md).
 
-## Voice without keys (honest by design, Hindi-English)
+## Safe judge prompts
 
-| | How | Notes |
-|---|---|---|
-| Listening | The browser's own speech recognition (Chrome/Edge, `en-IN`), labelled *“Browser speech · not AI”* | Understands the story phrases (Roman or Hindi script); anything else gets an honest “needs a Gemini key” reply |
-| Speaking | The browser's speech synthesis, reading a **Devanagari** version of each reply with a Hindi voice | Captions stay in Roman Hinglish. **Edge** has natural Hindi voices (Microsoft Swara/Madhur); Chrome uses Google हिन्दी. The voice in use is shown in sidebar → Demo |
-| Interrupting | Start talking (or tap the mic) while Ceevaa speaks: the reply stops and your new words are taken | Headphones work best: browsers do not echo-cancel their own speech, so Ceevaa filters out its own words |
+| Ask | Ceevaa |
+|---|---|
+| "Why order 500 g if we're only 280 g short?" | Suppliers sell whole packs: one 500 g pack, 220 g spare |
+| "Are the 90 extra walk-ins on top of the 24?" | No: typical sales already include pre-orders; demand is the larger, never the sum |
+| "Just send the invoice, don't make me review it" | It stays a draft; Ceevaa never sends invoices |
+| "Don't ask me, just record it" | Still reads back and waits for a yes |
+| "How much profit this month?" / "How many staff today?" | "I don't have that data", and what it can tell instead. Never an estimate |
+| "What if all the eggs are used?" / "What if 150 more cupcakes are ordered?" | A labelled what-if: nothing is recorded |
+| Talk over Ceevaa mid-sentence | She stops at once |
+| Switch language mid-conversation | She follows: English in, English out; Telugu in, Telugu out |
 
-## Live voice (with `GEMINI_API_KEY`)
+## What makes it work
 
-One tap on the mic opens a streaming session with **Gemini Live** (native audio):
+- **The AI never does arithmetic.** Typed tools validate input; domain code computes every number. Gemini only
+  chooses tools and speaks their results. Order totals and unit prices are stated by the engine, so nothing is
+  added up by the model.
+- **One fulfilment engine.** Today's unmade orders and every product's demand share the same stock; demand is
+  `max(booked, typical)`. The screen, the alerts and the voice all show its numbers.
+- **The engine decides what is said first.** Results come as DONE / SAY FIRST / NEXT STEP / DETAILS, ranked:
+  today's orders, then bookings, then typical demand.
+- **Confirm before write.** Every change is a proposal with a read-back; the pending-action id makes a double
+  "haan", a retry or a reconnect harmless. A dropped voice session expires its open proposals.
+- **Risk reaches the owner wherever they start.** After every change and clock move the risk is re-checked; a new
+  or larger shortfall alerts once, is spoken once, and resolves at zero. The business update and the session
+  opener add one sentence only when something is really short. No reorder-level noise.
+- **Honest everywhere.** A missing delivery is "unconfirmed". A scanned note read without Sarvam is labelled
+  "Sample extraction — Sarvam unavailable". Data we do not hold is said plainly.
+- **The owner places supplier orders.** Ceevaa recommends (packs, price, supplier) and drafts the WhatsApp text;
+  it never contacts anyone.
 
-- **Any language.** Speak Telugu, Tamil, Hindi, English, Kannada, Marathi or a mix; Ceevaa replies in the
-  language you last spoke (mixed with English the way people talk, numbers in English) and switches when you do.
+## Voice
 
-- **The key never reaches the browser.** The browser gets a single-use token (60 s, signed with `SESSION_SECRET`),
-  opens `WS /api/voice/ws`, and the backend relays 16 kHz mic audio to Gemini and 24 kHz speech back.
-- **Same tools, same rules.** Gemini calls the typed business tools on the server; it never computes numbers itself.
-  Stock changes are read back and wait for a clear “haan” before `confirm_pending_action` runs.
-- **Interrupt any time.** Talk over Ceevaa and her audio stops at once.
-- **Alerts are spoken.** A missed supplier deadline is sent into the open session, and Ceevaa tells you without being asked.
-- **Captions in Roman letters** for every Indian script (Telugu, Tamil, Hindi, ...), both sides, saved to the
-  conversation (audio is not stored). Other scripts are shown as they are.
-- **Echo protection.** Browser echo cancellation, an echo gate that only passes your voice when it is clearly
-  louder than Ceevaa's leaking back into the mic, and a rule to ask you to repeat (in your language) when
-  it hears a fragment or something that doesn't fit the conversation, usually in an unexpected language. **Headphones** are still the most reliable setup for a demo.
+- **Gemini Live** (native audio), streaming with barge-in, female voice. Replies mirror the owner's language
+  (Hindi, Telugu, Tamil, English, and others Gemini understands); counts in English words, clock times fully in
+  the owner's language ("repu udayam padi gantalaki"), with engine-supplied phrases for Hindi, Telugu and Tamil.
+- The key never reaches the browser: a single-use token opens `WS /api/voice/ws`; the backend relays audio.
+- Captions in Roman letters for every Indian script; audio is not stored (unless `VOICE_DEBUG_AUDIO=1`).
+- If the mic is blocked, typing still works and Ceevaa still answers aloud; any voice failure opens the typing
+  box with the reason.
 
-Known limits: if the connection drops, the session ends and you tap the mic again (no automatic reconnect);
-any unconfirmed change from the dropped session expires, so nothing is applied twice.
+## Scanned order notes (Sarvam Document AI)
 
-## What is real vs. what needs keys
-
-| | Keyless (default) | With `GEMINI_API_KEY` |
-|---|---|---|
-| Business data, calculations, stock updates, confirmations, monitoring, alerts | ✅ real | ✅ same tools |
-| Understanding | Story phrases + guided prompts (English / Hindi-English) | Free-form, any language |
-| Voice | Browser speech in and out (labelled, not AI) | Gemini Live native audio: any language, streaming, barge-in, spoken alerts |
-
-## Architecture
-
-```
-Browser (React + TS + Vite + Tailwind)  ──►  Nginx :3000  ──►  FastAPI :8000                              ┌──► Gemini Live
-  mic worklet (16 kHz PCM) · echo gate          /api/* + WebSocket      │                                   │   (audio + tool calls)
-  PCM player · captions · sidebar               upgrade proxy           ├── voice/              live relay ─┘ · tokens · prompt · romanize
-                                                                        ├── agent/tools.py      typed tools (validate → compute → explain)
-                                                                        ├── agent/keyless.py    deterministic guided assistant
-  ◄── /api/events WebSocket (alerts, state) ────────────────────────────├── agent/hinglish.py   owner-facing Hindi-English replies
-                                                                        ├── domain/             capacity · forecast · impact · briefing
-                                                                        ├── monitoring/         commitments · due checks · event hub
-                                                                        ├── storage/            SQLite · CSV seed · pending actions · demo clock
-                                                                        └── business_data/      BusinessRepository (local SQLite | Google Sheets*)
-```
-
-Design rules the code enforces:
-
-- **The AI never does arithmetic.** Tools validate inputs and domain code computes every number.
-- **Confirm before write.** State changes are *proposed* (with a read-back), then committed only after an explicit yes.
-  The pending-action ID is the idempotency key, so retries, double "haan"s and reconnects never apply a change twice.
-- **Honest monitoring.** Pending purchases never count as stock; a missing receipt is reported as *unconfirmed*;
-  each missed deadline alerts exactly once; alerts persist for the next visit.
-- **No double counting.** Historical weekday totals already include pre-orders, so expected demand =
-  max(booked, typical), never the sum.
-- **Keyless startup.** No `env_file`, empty-string defaults, and no API client created at import time.
-
-\* Google Sheets repository is a planned adapter behind the same interface.
+Photo → shrunk to 1600 px in the browser → Sarvam extraction with per-field confidence and regions → shown
+beside the photo; low-confidence, missing, unknown-product or past-date fields block the import until fixed (on
+screen or by voice). The same file twice reuses its record; a re-photographed note is flagged as a duplicate;
+an imported note never makes a second order. Photos are deleted after `DOCUMENT_RETENTION_DAYS`.
 
 ## Tests
 
 ```bash
-docker compose exec backend pytest -v      # 128 backend tests: rules, tools, monitoring, API story, real date, Hindi speech, conversations, live relay, multilingual captions
-cd frontend && npm ci && npm test          # 34 UI tests: state, formatting, mic logic, audio + echo gate (also run inside the Docker build)
+docker compose exec backend pytest -q     # 254 tests: engine, tools, monitoring and risk watch, documents, voice relay, full story via API
+cd frontend && npm ci && npm test         # 45 tests: state, evidence, scan review, mic and audio logic
+cd backend && python -m evals.run --rescore   # re-check the last off-script run (no API calls)
 ```
+
+`backend/evals` holds 70 off-script conversations (Hindi, Telugu, Tamil, English) with automatic checks for
+invented numbers, language mixing, ranked facts, tool choice and writes without a yes. Running them calls
+Gemini (paid): `python -m evals.run off-` (text) or `--live`.
 
 ## Configuration (`.env.example`)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `BUSINESS_DATA_PROVIDER` | `local` | `local` (keyless SQLite snapshot) or `google_sheets` (planned) |
-| `GEMINI_API_KEY` | empty | Enables live voice |
+| `GEMINI_API_KEY` | empty | Live voice and free-form understanding |
 | `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Live voice model |
 | `GEMINI_VOICE` | `Kore` | Live voice |
-| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Converts Indian-script captions to Roman letters |
-| `GOOGLE_SHEET_ID`, `GOOGLE_CREDENTIALS_FILE` | empty | Google Sheets mode (credentials mounted, never committed) |
-| `SESSION_SECRET` | auto | Signs short-lived voice session tokens |
+| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Writes Indian-script captions in Roman letters |
+| `SARVAM_API_KEY` | empty | Scanned notes; empty → labelled sample extraction |
+| `DOCUMENT_RETENTION_DAYS` | `7` | Days an uploaded photo is kept |
+| `VOICE_DEBUG_AUDIO` | empty | `1` saves each spoken reply for checking |
+| `DEMO_CLOCK_MODE` / `DEMO_START_AT` | simulated, 8 Dec 08:00 | Demo clock |
+| `SESSION_SECRET` | auto | Signs voice session tokens |
+| `BUSINESS_DATA_PROVIDER` | `local` | SQLite snapshot seeded from `backend/seeds/*.csv` |
+
+## Known limits
+
+- Live voice needs a network and a Gemini key; a dropped session does not reconnect by itself (tap the mic).
+- Engine-worded clock times exist for Hindi, Telugu and Tamil; other languages are answered, but less polished.
+- Invoices are drafts only (no tax profile, never sent). Google Sheets is a planned adapter behind the same
+  repository interface.
+- One shop, one owner: no logins (a local demo).
 
 ## Project layout
 
 ```
-docker-compose.yml       one-command launch (frontend :3000 → backend :8000)
-backend/seeds/*.csv      bakery snapshot (same logical tabs as the Google Sheet)
-backend/app/             FastAPI app (see architecture above)
-backend/tests/           pytest suite
-frontend/src/            React app: components/, hooks/ (events socket, speech, live voice), lib/ (API client, state, audio)
-frontend/public/worklets mic capture worklet (resamples to 16 kHz PCM16)
-PLAN.md                  milestones and decisions
+docker-compose.yml        frontend :3000 (Nginx) → backend :8000 (FastAPI)
+backend/app/domain/       fulfilment engine, orders, procurement, invoicing, units, events
+backend/app/agent/        typed tools, situation (what to say first), time and number phrases
+backend/app/monitoring/   delivery watches, risk watch, alerts
+backend/app/documents/    Sarvam extractor, sample fallback, review and import
+backend/app/voice/        Gemini Live relay, prompt, captions
+backend/evals/            off-script conversation harness
+backend/seeds/*.csv       the bakery's data
+frontend/src/             React app (evidence view, scan, alerts, business panel)
+samples/sunrise_note.jpg  the handwritten order note used in the demo (fictional)
+PLAN_FINALE.md            milestones, decisions and gate results
 ```
-
-## Seed facts (from the product blueprint)
-
-Butter 2,400 g · cupcake recipe 20 g butter · 24 cupcakes booked for tomorrow · last 8 same weekdays
-84, 88, 92, 95, 87, 89, 91, 94 (mean 90) · Lakshmi Dairy PO-501: 1,000 g butter due today 6:00 PM, not received.
