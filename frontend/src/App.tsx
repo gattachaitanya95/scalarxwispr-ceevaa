@@ -13,6 +13,8 @@ import { MicButton } from "./components/MicButton";
 import { Session } from "./components/Session";
 import { Sidebar, type SidebarTab } from "./components/Sidebar";
 import { Records, type RecordKind } from "./components/Records";
+import { useWakeWord } from "./hooks/useWakeWord";
+import { chime } from "./lib/wake";
 import { type AppEvent, useEvents } from "./hooks/useEvents";
 import { useSpeech } from "./hooks/useSpeech";
 import { type LiveEvent, useLiveVoice, type LiveFirst } from "./hooks/useLiveVoice";
@@ -32,6 +34,7 @@ import { isLikelyEcho, micState, liveMicTap, micPermission, micTapAction, should
 
 const WIDE = "(min-width: 1024px)";
 const isWide = () => window.matchMedia(WIDE).matches;
+const HANDS_FREE_IDLE_MS = 40_000;
 
 /** The conversation the session belongs to. `explicit` = opened from history (resume, never auto-split). */
 interface CurrentConversation {
@@ -198,7 +201,9 @@ export default function App() {
   // Live AI voice (Gemini Live via the backend relay), used when a key is configured.
   const liveSession = useRef(0);
   const [toolRunning, setToolRunning] = useState(false);
+  const lastLiveActivity = useRef(Date.now());
   const onLiveEvent = (e: LiveEvent) => {
+    lastLiveActivity.current = Date.now();
     const turnKey = (turn: number) => `${liveSession.current}-${turn}`;
     if (e.type === "session.ready") {
       liveSession.current += 1;
@@ -271,6 +276,38 @@ export default function App() {
       if (permission !== "denied" && !live.active) startLive({ documentId: note.id });
     });
   };
+
+  // Hands-free: "Hi Ceevaa" opens the session (whatever follows is the first question). Off by default; the
+  // choice is kept in this browser. Tap to talk always works too.
+  const [handsFree, setHandsFree] = useState(() => {
+    try { return localStorage.getItem("ceevaa.handsFree") === "1"; } catch { return false; }
+  });
+  const toggleHandsFree = () => setHandsFree((on) => {
+    try { localStorage.setItem("ceevaa.handsFree", on ? "0" : "1"); } catch { /* private window: not kept */ }
+    return !on;
+  });
+  const wake = useWakeWord({
+    enabled: liveMode && handsFree, paused: live.active,
+    onWake: (rest) => {
+      chime();
+      speech.stop();
+      if (live.active) { if (rest) live.sendText(rest); return; }
+      startLive(rest ? { text: rest } : undefined);
+    },
+  });
+  // A hands-free session closes itself after 40 s with nothing said or done, so "Hi Ceevaa" works again.
+  useEffect(() => {
+    if (live.speaking) lastLiveActivity.current = Date.now();
+  }, [live.speaking]);
+  useEffect(() => {
+    if (!handsFree || live.status !== "live") return;
+    lastLiveActivity.current = Date.now();
+    const timer = window.setInterval(() => {
+      if (!live.speaking && !toolRunning && Date.now() - lastLiveActivity.current > HANDS_FREE_IDLE_MS) void live.stop();
+    }, 5000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handsFree, live.status, live.speaking, toolRunning]);
 
   const onMic = () => {
     speech.stop(); // a tap always silences Ceevaa
@@ -403,6 +440,15 @@ export default function App() {
         <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col overflow-hidden px-4">
           <div className={`shrink-0 transition-all ${hasSession ? "pt-1" : "flex flex-1 flex-col items-center justify-center gap-6 pb-16"}`}>
             <MicButton state={mState} interim={interim} modeLabel={modeLabel} compact={hasSession} onPress={onMic} />
+            {liveMode && wake.supported && (
+              <button onClick={toggleHandsFree} aria-pressed={handsFree}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs ${
+                  handsFree ? "border-accent bg-accent/10 text-accent" : "border-line text-muted hover:text-ink"}`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${handsFree && wake.listening ? "animate-pulse bg-accent" : "bg-muted"}`} />
+                {handsFree ? (live.active ? "Hands-free on" : wake.listening ? "Say “Hi Ceevaa”" : "Hands-free starting…") : "Hands-free: off"}
+              </button>
+            )}
+            {wake.error && <p className="text-xs text-crit" role="alert">{wake.error}</p>}
             {!hasSession && (
               <ExampleQuestions disabled={conv.busy}
                 onAsk={(q) => say(q, () => void run(q, { message: q }))} />
