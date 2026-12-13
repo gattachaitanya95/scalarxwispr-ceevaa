@@ -452,3 +452,36 @@ def test_an_indian_language_owner_gets_amounts_written_as_english_words_but_why_
     said = relay.session.tool_responses[-1].response["result"]["summary"]
     assert "two kilo four hundred grams" in said and "2.4 kg" not in said  # how a shop says 2.4 kg
     assert relay.evidence[-1]["facts"].count("2.4 kg") >= 1  # the Why? panel shows the engine's own digits
+
+
+def test_tool_calls_arriving_together_are_answered_once(relay):
+    # Seen live: two watch calls answered one by one; Gemini confirmed after each.
+    relay.tool_batch_seconds = 0.05
+
+    async def two_calls():
+        await relay.handle(tool_msg("get_inventory", {"item_id": "butter"}, "a"))
+        await relay.handle(tool_msg("get_inventory", {"item_id": "eggs"}, "b"))
+        assert relay.session.tool_responses == []  # held for the window
+        await asyncio.sleep(0.1)
+
+    run(two_calls())
+    assert [r.id for r in relay.session.tool_responses] == ["a", "b"]
+
+
+def test_an_identical_repeat_with_nothing_new_is_dropped_but_a_real_answer_is_kept(relay, svc):
+    said = "Maine Lakshmi Dairy ke Butter aur Deccan Bakers Supply ke Cocoa Powder dono orders track kar liye hain."
+    run(relay.handle(content(output_transcription=NS(text=said))))
+    run(relay.handle(content(turn_complete=True)))
+    relay.audio.clear()
+    # The same words again, unprompted: no audio forwarded, nothing saved, the browser told to drop its queue.
+    run(relay.handle(content(output_transcription=NS(text=said[:60]),
+                             model_turn=NS(parts=[NS(inline_data=NS(data=b"pcm"))]))))
+    run(relay.handle(content(output_transcription=NS(text=said[60:]))))
+    run(relay.handle(content(turn_complete=True)))
+    assert relay.audio == [] and any(e["type"] == "interrupted" for e in relay.events)
+    assert [m["text"] for m in svc.conversations.messages(relay.conversation.id)].count(said) == 1
+    # After the owner speaks, the same sentence is a real answer ("say that again?").
+    run(relay.handle(content(input_transcription=NS(text="Phir se bolo?"))))
+    run(relay.handle(content(output_transcription=NS(text=said))))
+    run(relay.handle(content(turn_complete=True)))
+    assert [m["text"] for m in svc.conversations.messages(relay.conversation.id)].count(said) == 2

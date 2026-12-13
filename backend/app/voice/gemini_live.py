@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -46,7 +47,7 @@ class LiveRelay:
     def __init__(self, svc: "Services", session: Any, conversation: Conversation,
                  send_json: SendJson, send_bytes: SendBytes,
                  on_change: Callable[[str], Awaitable[None]] | None = None,
-                 romanize: Callable[[str], Awaitable[str]] | None = None):
+                 romanize: Callable[[str], Awaitable[str]] | None = None, tool_batch_seconds: float = 0.0):
         self.svc = svc
         self.session = session
         self.conversation = conversation
@@ -68,6 +69,16 @@ class LiveRelay:
         self.awaiting_reply = False  # a tool was called; Gemini speaks in a follow-up turn
         self.proposed_this_turn: set[str] = set()
         self.spoken_alerts: set[Any] = set()  # the owner has not had a chance to answer these yet
+        # Tool calls that arrive within this window are answered together: answered one by one, Gemini spoke a
+        # confirmation after each ("dono orders track" said three times). 0 = answer at once (tests).
+        self.tool_batch_seconds = tool_batch_seconds
+        self.pending_responses: list[Any] = []
+        self.flush_task: asyncio.Task | None = None
+        # A reply that repeats the previous one word for word, with nothing new since (no owner words, no tool
+        # call), is a duplicate generation: its audio is dropped and it is not saved.
+        self.last_reply = ""
+        self.new_since_reply = True
+        self.suppressing = False
 
     # ---- browser -> Gemini ------------------------------------------------------------------
     async def send_audio(self, chunk: bytes) -> None:
@@ -81,6 +92,7 @@ class LiveRelay:
     async def send_text(self, text: str, system: bool = False) -> None:
         from google.genai import types
 
+        self.new_since_reply = True  # typed words, a scanned note or an alert: a new reply is expected
         if system:
             self.system_turn = True
         else:
@@ -126,21 +138,30 @@ class LiveRelay:
         it = getattr(sc, "input_transcription", None)
         if it is not None and getattr(it, "text", None):
             self.owner_text += it.text
+            self.new_since_reply = True
             await self.send_json({"type": "transcript", "role": "owner", "text": shown(self.owner_text.strip()),
                                   "final": False, "turn": self.turn})
+        # The transcript is checked before the audio of the same message, so a duplicate's audio is dropped too.
+        ot = getattr(sc, "output_transcription", None)
+        if ot is not None and getattr(ot, "text", None):
+            self.assistant_text += ot.text
+            if not self.suppressing and repeats(self.assistant_text, self.last_reply) and not self.new_since_reply:
+                self.suppressing = True
+                log.info("duplicate reply suppressed: %s", self.assistant_text[:120])
+                await self.send_json({"type": "interrupted", "turn": self.turn})  # the browser drops what it queued
+            if not self.suppressing:
+                await self.send_json({"type": "transcript", "role": "assistant", "text": shown(self.assistant_text.strip()),
+                                      "final": False, "turn": self.turn})
         model_turn = getattr(sc, "model_turn", None)
         if model_turn is not None:
             for part in getattr(model_turn, "parts", None) or []:
                 inline = getattr(part, "inline_data", None)
                 if inline is not None and getattr(inline, "data", None):
+                    if self.suppressing:
+                        continue
                     await self.send_bytes(inline.data)
                     if settings.voice_debug_audio:
                         self.reply_audio += inline.data
-        ot = getattr(sc, "output_transcription", None)
-        if ot is not None and getattr(ot, "text", None):
-            self.assistant_text += ot.text
-            await self.send_json({"type": "transcript", "role": "assistant", "text": shown(self.assistant_text.strip()),
-                                  "final": False, "turn": self.turn})
         if getattr(sc, "turn_complete", False):
             if self.awaiting_reply and not self.assistant_text.strip():
                 # Gemini ends a turn right after a tool call and speaks in the next one:
@@ -153,6 +174,7 @@ class LiveRelay:
 
         responses = []
         changed = False
+        self.new_since_reply = True
         for fc in getattr(tool_call, "function_calls", None) or []:
             args = dict(fc.args or {})
             await self.send_json({"type": "tool", "name": fc.name, "status": "started", "args": args, "turn": self.turn})
@@ -202,14 +224,31 @@ class LiveRelay:
             responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response={"result": payload}))
         if responses:
             self.awaiting_reply = True
-            await self.session.send_tool_response(function_responses=responses)
+            self.pending_responses.extend(responses)
+            if self.tool_batch_seconds <= 0:
+                await self._flush_tools()
+            else:
+                if self.flush_task is not None:
+                    self.flush_task.cancel()
+                self.flush_task = asyncio.create_task(self._flush_tools(self.tool_batch_seconds))
         if changed and self.on_change:
             await self.on_change("voice_tool")
+
+    async def _flush_tools(self, delay: float = 0.0) -> None:
+        """Answer every tool call collected so far in one response, so Gemini replies once."""
+        if delay:
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return  # a later tool call arrived: it sends them all
+        responses, self.pending_responses = self.pending_responses, []
+        if responses:
+            await self.session.send_tool_response(function_responses=responses)
 
     async def _finish_turn(self) -> None:
         now = self.svc.clock.now()
         owner = (self.owner_text.strip() or (self.typed_text or "").strip())
-        assistant = self.assistant_text.strip()
+        assistant = "" if self.suppressing else self.assistant_text.strip()
         owner_message_id = assistant_message_id = None
         if owner and not self.system_turn:
             owner_message_id = self.svc.messages.add(self.conversation.id, "owner", shown(owner), "voice", now)
@@ -239,6 +278,9 @@ class LiveRelay:
                     task.add_done_callback(self.background.discard)
         if assistant:
             self.previous_assistant = assistant
+            self.last_reply = assistant
+            self.new_since_reply = False
+        self.suppressing = False
         if settings.voice_debug_audio and self.reply_audio:
             save_reply_audio(self.conversation.id, self.turn, bytes(self.reply_audio), assistant)
         self.reply_audio = bytearray()
@@ -271,6 +313,19 @@ class LiveRelay:
             pass
         # Always announce it: browsers whose voice socket is gone reload the open conversation from the log.
         await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id, "captions": True})
+
+
+def _plain(text: str) -> list[str]:
+    return re.sub(r"[^\w\s]", " ", text.lower()).split()
+
+
+def repeats(current: str, previous: str, min_words: int = 4) -> bool:
+    """True when the reply being spoken starts exactly like the previous one (at least min_words words)."""
+    now, before = _plain(current), _plain(previous)
+    if len(now) < min_words or len(now) > len(before):
+        return False
+    *whole, last = now  # a streaming caption can stop mid-word ("... ke Co")
+    return before[:len(whole)] == whole and before[len(whole)].startswith(last)
 
 
 def evidence_entry(name: str, args: dict[str, Any], result: ToolResult) -> dict[str, Any]:

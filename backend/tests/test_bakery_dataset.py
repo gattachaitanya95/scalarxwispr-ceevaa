@@ -179,3 +179,13 @@ def test_explain_with_no_what_if_right_after_a_what_if_explains_that_scenario(ba
     assert r.summary.startswith("WHAT-IF ONLY (a new order of 300 vanilla cupcakes)")
     execute(bakery, "assess_fulfilment_risk", {})  # a plain check: "explain" now means the real day
     assert "WHAT-IF" not in execute(bakery, "explain_calculation", {}).summary
+
+
+def test_when_a_backup_is_offered_its_whatsapp_draft_is_really_on_screen(bakery):
+    # Seen live: "Maine WhatsApp message draft kar diya" with no draft made, then "screen par hai" again.
+    done = _yes(bakery, "propose_sales_order", customer="Sunrise School", product_id="choco_cupcake", quantity=100,
+                fulfilment_date="tomorrow", fulfilment_time="09:00").summary
+    assert "A WhatsApp message to Deccan Bakers Supply for cocoa powder is already on the owner's screen" in done
+    assert bakery.supplier_draft and bakery.supplier_draft["item_id"] == "cocoa"
+    what_if = execute(bakery, "assess_fulfilment_risk", {"what_if_product_id": "brownie", "what_if_extra_quantity": 200})
+    assert "WhatsApp" not in what_if.summary and bakery.supplier_draft["item_id"] == "cocoa"  # what-ifs draft nothing

@@ -477,7 +477,27 @@ def risk_summary(svc: "Services", risk: FulfilmentRisk, done: str | None = None,
     s = situation(svc, risk, details=fulfilment_summary(svc, risk))
     if lead:
         s.say_first = f"{lead} {s.say_first}"
+    if not risk.hypothetical and s.next_step and "call recommend_purchase" in s.next_step:
+        s.next_step += _prepare_draft(svc, risk)
     return render(s, done)
+
+
+def _prepare_draft(svc: "Services", risk: FulfilmentRisk) -> str:
+    """Whenever a backup order is offered, its WhatsApp draft is put on the owner's screen at once, so "the
+    message is on your screen" is always true (seen live: Ceevaa said so without ever drafting it)."""
+    now = svc.clock.now()
+    items = [x.ingredient_id for x in risk.shortfalls
+             if x.short_if_pending_arrives or any(p.expected_at <= now for p in x.pending_purchases)]
+    if not items:
+        return ""
+    try:
+        result = recommend_purchase(svc, PurchaseArgs(ingredient_id=items[0]))
+    except BusinessDataError:
+        return ""
+    plan = result.data["plan"]["chosen"]
+    others = f" For {join_list(items[1:])}, call recommend_purchase." if items[1:] else ""
+    return (f" A WhatsApp message to {plan['supplier_name']} for {ingredient_name(svc.repo, items[0])} is already on the "
+            f"owner's screen: say so; they send it themselves.{others}")
 
 
 def tomorrow_risk(svc: "Services") -> FulfilmentRisk:
@@ -653,7 +673,10 @@ def assess_fulfilment_risk(svc: "Services", args: FulfilmentArgs) -> ToolResult:
     _last_checks(svc)[_conversation()] = args
     risk, target = _risk_for(svc, args)
     refs = ["inventory_items:*", "product_requirements:*", f"sales_orders@{target.isoformat()}", "sales_history:*"]
-    return ToolResult(summary=risk_summary(svc, risk), data=risk.model_dump(mode="json") | {"at_risk": risk.at_risk},
+    before = svc.supplier_draft
+    summary = risk_summary(svc, risk)
+    return ToolResult(summary=summary, data=risk.model_dump(mode="json") | {"at_risk": risk.at_risk,
+                                                                          "refresh_screen": svc.supplier_draft is not before},
                       source_refs=refs)
 
 

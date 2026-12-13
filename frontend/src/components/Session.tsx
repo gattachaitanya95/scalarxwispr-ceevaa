@@ -26,6 +26,8 @@ const ALERT_TONE: Record<Severity, string> = {
 const chip = "rounded-full border border-line bg-surface px-3 py-1 text-xs font-semibold hover:border-accent hover:text-accent disabled:opacity-50";
 
 /** The live session as compact captions: what was said, what is waiting for a yes, what needs attention. */
+const SHOW_ALERT_CARDS = false;
+
 export function Session(p: Props) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -48,6 +50,9 @@ export function Session(p: Props) {
         if (t.role === "error") {
           return <div key={t.id} className="text-center text-sm text-crit animate-rise">{t.text}</div>;
         }
+        // Alerts are not shown in the conversation: Ceevaa speaks each one in the owner's language right after,
+        // and the card repeated it in English or a fixed template. The Alerts tab keeps every alert.
+        if (t.role === "alert" && !SHOW_ALERT_CARDS) return null;
         if (t.role === "alert") {
           const handled = t.alertId !== undefined && p.resolvedAlerts.has(t.alertId);
           return (
