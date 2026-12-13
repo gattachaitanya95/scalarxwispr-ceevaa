@@ -35,7 +35,7 @@ Automated: backend 238 tests and frontend 42 tests pass. The cases below are the
 
 | # | Do | Expect |
 |---|----|--------|
-| C1 | Ask "Kal ke orders ho payenge?" | Under the reply: **Why this number?** |
+| C1 | Ask "Kal ke orders ho payenge?" | Under the reply: **Why?** |
 | C2 | Tap it | Tool name (Fulfilment check), Key point / Suggested next step / Details, source chips (Inventory, Recipe, Sales history, Orders), stock log for the items involved; no tool names or "call …" text |
 | C3 | Reload the page, open the conversation from history | Evidence still there |
 | C4 | Same at phone width (375 px) | Panel fits, no sideways scroll |

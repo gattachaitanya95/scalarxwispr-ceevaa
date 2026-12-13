@@ -24,6 +24,7 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-}
       DEMO_CLOCK_MODE: ${DEMO_CLOCK_MODE:-simulated}
       DEMO_START_AT: ${DEMO_START_AT:-2026-12-08T08:00:00+05:30}
+      DEMO_DATASET: ${DEMO_DATASET:-bakery}
     volumes:
       - ceevaa_data:/app/data
       # Google Sheets credentials: mount via a local docker-compose.override.yml, never commit them.

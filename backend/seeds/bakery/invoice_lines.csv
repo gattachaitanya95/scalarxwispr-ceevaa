@@ -1,0 +1,26 @@
+invoice_id,line_no,product_id,description,quantity,unit_price,amount
+INV-0001,1,brownie,Walnut Brownie,39,60,2340
+INV-0002,1,banana_bread,Banana Bread Loaf,3,250,750
+INV-0002,2,osmania,Osmania Biscuit Pack,13,120,1560
+INV-0003,1,red_velvet,Red Velvet Cake (1 kg),1,1100,1100
+INV-0004,1,bread,White Bread Loaf,17,45,765
+INV-0005,1,brownie,Walnut Brownie,20,60,1200
+INV-0005,2,banana_bread,Banana Bread Loaf,5,250,1250
+INV-0006,1,muffin,Blueberry Muffin,25,65,1625
+INV-0006,2,croissant,Butter Croissant,14,70,980
+INV-0006,3,brownie,Walnut Brownie,22,60,1320
+INV-0007,1,brownie,Walnut Brownie,22,60,1320
+INV-0007,2,muffin,Blueberry Muffin,20,65,1300
+INV-0008,1,choco_chip,Choco Chip Cookie,89,20,1780
+INV-0008,2,veg_puff,Veg Puff,103,30,3090
+INV-0008,3,croissant,Butter Croissant,16,70,1120
+INV-0009,1,banana_bread,Banana Bread Loaf,4,250,1000
+INV-0009,2,muffin,Blueberry Muffin,15,65,975
+INV-0010,1,cake_1kg,Chocolate Cake (1 kg),3,900,2700
+INV-0011,1,brownie,Walnut Brownie,15,60,900
+INV-0011,2,muffin,Blueberry Muffin,24,65,1560
+INV-0012,1,brownie,Walnut Brownie,27,60,1620
+INV-0012,2,croissant,Butter Croissant,20,70,1400
+INV-0013,1,bread,White Bread Loaf,30,45,1350
+INV-0014,1,brownie,Walnut Brownie,20,60,1200
+INV-0014,2,bread,White Bread Loaf,10,45,450

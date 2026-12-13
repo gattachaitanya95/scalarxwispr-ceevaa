@@ -41,8 +41,10 @@ class PurchasePlan(BaseModel):
     target_date: date
     required: int  # today's unmade orders + the target day's demand
     on_hand: int
-    outstanding: int  # still to arrive on open purchase orders (contingent, not stock)
-    residual: int  # short even if every open purchase order arrives
+    outstanding: int  # still to arrive on open purchase orders that are not yet late (contingent, not stock)
+    residual: int  # short even if every on-time open purchase order arrives
+    overdue: int = 0  # on open purchase orders already past their due time: not counted as cover
+    overdue_ids: list[str] = []
     requested: int | None  # an amount the owner asked for, if any
     chosen: SupplierOption
     options: list[SupplierOption]
@@ -69,8 +71,12 @@ def plan_purchase(
         raise BusinessDataError(f"Unknown item '{item_id}'")
     risk = assess_fulfilment(repo, today, target_date)
     short = next((s for s in risk.shortfalls if s.ingredient_id == item_id), None)
-    outstanding = sum(p.outstanding_g for p in repo.list_purchases(item_id, open_only=True))
-    residual = short.short_if_pending_arrives if short else 0
+    # A delivery already past its due time and not received is uncertain: a backup must not lean on it.
+    open_pos = repo.list_purchases(item_id, open_only=True)
+    late = [p for p in open_pos if p.expected_at <= now]
+    outstanding = sum(p.outstanding_g for p in open_pos if p not in late)
+    overdue = sum(p.outstanding_g for p in late)
+    residual = max(0, short.short - outstanding) if short else 0
     if quantity is not None and quantity <= 0:
         raise BusinessDataError("The amount to order must be more than zero")
     need = quantity if quantity is not None else residual
@@ -95,6 +101,7 @@ def plan_purchase(
     return PurchasePlan(
         item_id=item_id, target_date=target_date, required=short.required if short else 0,
         on_hand=item.on_hand, outstanding=outstanding, residual=residual, requested=quantity,
+        overdue=overdue, overdue_ids=[p.id for p in late],
         chosen=options[0], options=options, expected_at=expected_at)
 
 

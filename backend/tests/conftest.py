@@ -1,3 +1,7 @@
+import os
+
+os.environ["DEMO_DATASET"] = "story"  # the tests check exact numbers on the small finale-story fixture
+
 from datetime import date, datetime, timedelta, timezone
 
 import pytest

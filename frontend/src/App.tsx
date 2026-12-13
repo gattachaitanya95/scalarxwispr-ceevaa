@@ -12,6 +12,7 @@ import { KeyIcon } from "./components/Icons";
 import { MicButton } from "./components/MicButton";
 import { Session } from "./components/Session";
 import { Sidebar, type SidebarTab } from "./components/Sidebar";
+import { Records, type RecordKind } from "./components/Records";
 import { type AppEvent, useEvents } from "./hooks/useEvents";
 import { useSpeech } from "./hooks/useSpeech";
 import { type LiveEvent, useLiveVoice, type LiveFirst } from "./hooks/useLiveVoice";
@@ -50,6 +51,7 @@ export default function App() {
   const [completed, setCompleted] = useState<Set<string>>(new Set());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [tab, setTab] = useState<SidebarTab>("overview");
+  const [recordKind, setRecordKind] = useState<RecordKind>("orders");
   const [typing, setTyping] = useState(false);
   // Any voice failure (mic denied, live voice error) opens the typing box: the owner is never stuck.
   const [showSources, setShowSources] = useState(false);
@@ -398,7 +400,7 @@ export default function App() {
           onNewConversation={onNewConversation}
         />
 
-        <main className="mx-auto flex w-full max-w-xl flex-1 flex-col overflow-hidden px-4">
+        <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col overflow-hidden px-4">
           <div className={`shrink-0 transition-all ${hasSession ? "pt-1" : "flex flex-1 flex-col items-center justify-center gap-6 pb-16"}`}>
             <MicButton state={mState} interim={interim} modeLabel={modeLabel} compact={hasSession} onPress={onMic} />
             {!hasSession && (
@@ -425,11 +427,6 @@ export default function App() {
 
           {state.supplier_draft && <SupplierDraftCard draft={state.supplier_draft} />}
 
-          {scanOpen && (
-            <div className="mt-3 shrink-0">
-              <Digitise pushed={pushedNote} onImported={() => void refresh()} onReady={readNoteAloud} />
-            </div>
-          )}
 
           {current?.past && (
             <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">
@@ -465,8 +462,8 @@ export default function App() {
             ) : (
               <div className="flex justify-center gap-4">
                 <button onClick={() => setTyping(true)} className="py-2 text-xs text-muted hover:text-ink">⌨ Type instead</button>
-                <button onClick={() => setScanOpen((o) => !o)} className="py-2 text-xs text-muted hover:text-ink">
-                  📷 {scanOpen ? "Hide scan" : "Scan an order note"}
+                <button onClick={() => { setScanOpen(true); openSidebar("scan"); }} className="py-2 text-xs text-muted hover:text-ink">
+                  📷 Scan an order note
                 </button>
               </div>
             )}
@@ -475,7 +472,20 @@ export default function App() {
       </div>
 
       <Sidebar open={sidebarOpen} tab={tab} unread={state.unread_alerts} onTab={setTab} onClose={() => setSidebarOpen(false)}>
-        {tab === "overview" && <BusinessPanel state={state} />}
+        {tab === "overview" && <BusinessPanel state={state} onOpenRecords={(kind) => { setRecordKind(kind); setTab("records"); }} />}
+        {tab === "records" && <Records version={state} initial={recordKind} />}
+        {/* The scan opens beside the conversation (never over it) and closes itself once the note is settled.
+            It stays mounted while hidden so a note still being read is announced when ready. */}
+        {scanOpen && (
+          <div className={tab === "scan" ? "space-y-3" : "hidden"}>
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-bold">📷 Scan an order note</div>
+              <button className="text-xs text-muted hover:text-ink" onClick={() => { setScanOpen(false); setTab("overview"); }}>Close</button>
+            </div>
+            <Digitise pushed={pushedNote} onImported={() => void refresh()} onReady={readNoteAloud}
+              onDone={() => { setScanOpen(false); setTab((t) => (t === "scan" ? "overview" : t)); }} />
+          </div>
+        )}
         {tab === "alerts" && (
           <>
             <WatchList commitments={state.commitments} purchases={state.purchases} risks={state.risks} />

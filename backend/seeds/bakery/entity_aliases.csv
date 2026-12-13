@@ -1,0 +1,52 @@
+entity_type,alias,entity_id
+item,makhan,butter
+item,makkhan,butter
+item,venna,butter
+item,vennai,butter
+item,maida,flour
+item,cheeni,sugar
+item,chini,sugar
+item,egg,eggs
+item,anda,eggs
+item,ande,eggs
+item,guddu,eggs
+item,muttai,eggs
+item,doodh,milk
+item,paalu,milk
+item,paal,milk
+item,malai,cream
+item,cream,cream
+item,cheese,cream_cheese
+item,akhrot,walnuts
+item,kela,bananas
+item,arati pandu,bananas
+item,khameer,yeast
+item,boxes,cake_box
+item,cake boxes,cake_box
+item,cocoa,cocoa
+product,vanilla cupcakes,cupcake
+product,chocolate cupcakes,choco_cupcake
+product,choco cupcakes,choco_cupcake
+product,chocolate cake,cake_1kg
+product,vanilla cake,vanilla_cake
+product,sponge cake,vanilla_cake
+product,red velvet,red_velvet
+product,butter cookies,cookie
+product,choco chip cookies,choco_chip
+product,chocolate chip cookies,choco_chip
+product,osmania,osmania
+product,osmania biscuits,osmania
+product,brownies,brownie
+product,croissants,croissant
+product,muffins,muffin
+product,banana bread,banana_bread
+product,bread,bread
+product,puffs,veg_puff
+product,veg puffs,veg_puff
+supplier,lakshmi,lakshmi_dairy
+supplier,city dairy,city_dairy
+supplier,annapurna,annapurna_mills
+supplier,sri sai,sri_sai_poultry
+supplier,deccan,deccan_bakers
+supplier,monda,monda_fresh
+supplier,pack point,pack_point

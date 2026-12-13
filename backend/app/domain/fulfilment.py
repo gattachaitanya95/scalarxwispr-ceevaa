@@ -1,10 +1,11 @@
 """Fulfilment risk over every product and ingredient, for real data or a labelled what-if.
 
 Demand for a day = max(confirmed bookings, typical weekday sales) per product: typical totals already
-include pre-orders, so the two are never added. Today's confirmed (not yet made) orders are served first
-from the same stock. Products that share an ingredient add up, and each product's capacity is what is
-left after the other products' demand, so no two products claim the same stock. Open deliveries are a
-contingency ("if it arrives"), never stock.
+include pre-orders, so the two are never added. Shared stock is allocated the way a bakery plans the day:
+today's confirmed (not yet made) orders first, then the target day's booked orders, each in the order they
+are due, then the typical walk-in demand on top, sharing what is left in proportion. No two products claim
+the same stock, and a shortage of one shared ingredient only cuts what it really cannot cover. Open
+deliveries are a contingency ("if it arrives"), never stock.
 """
 from __future__ import annotations
 
@@ -37,6 +38,9 @@ class ProductRisk(BaseModel):
     capacity_now: int
     capacity_if_arrives: int
     binding_ingredient: str | None
+    # When booked orders cannot all be made: how much of the limiting ingredient these orders could have
+    # (what they used + the remainder too small for one more), so "682 g ÷ 10 g = 68" can be shown.
+    limit_available: int | None = None
     gap_now: int
     gap_if_arrives: int
     booked_covered: bool
@@ -104,6 +108,84 @@ def _capacity(repo: BusinessRepository, product_id: str, available: dict[str, De
     return best
 
 
+def _lines(repo: BusinessRepository, day: date, what_if: Hypothetical | None) -> list[tuple[str, int]]:
+    """(product, units) per confirmed order line in the order they are due (untimed last)."""
+    rows = sorted(repo.list_orders(fulfilment_date=day, status="confirmed"),
+                  key=lambda o: (o.fulfilment_time or "99:99", o.id, o.line_no))
+    return [(o.product_id, what_if.order_quantity.get(o.id, o.quantity) if what_if else o.quantity) for o in rows]
+
+
+def _make(repo: BusinessRepository, product_id: str, units: int, stock: dict[str, Decimal],
+          cut: dict[str, str] | None = None, used: dict[tuple[str, str], Decimal] | None = None,
+          remainder: dict[str, Decimal] | None = None) -> int:
+    """Make up to `units` of a product from `stock` (consumed in place); returns how many were made. When fewer
+    can be made, `cut[product]` records the ingredient that ran out."""
+    recipe = [l for l in repo.get_recipe(product_id) if l.qty_per_unit > 0]
+    fits = {l.ingredient_id: math.floor(max(Decimal(0), stock.get(l.ingredient_id, Decimal(0))) / l.qty_per_unit)
+            for l in recipe}
+    made = min([units, *fits.values()])
+    if made < units and cut is not None and fits:
+        cut.setdefault(product_id, min(fits, key=fits.get))
+    for l in recipe:
+        stock[l.ingredient_id] = stock.get(l.ingredient_id, Decimal(0)) - l.qty_per_unit * made
+        if used is not None:
+            used[(product_id, l.ingredient_id)] = used.get((product_id, l.ingredient_id), Decimal(0)) + l.qty_per_unit * made
+    if made < units and remainder is not None and cut is not None and product_id in cut:
+        remainder[product_id] = max(Decimal(0), stock.get(cut[product_id], Decimal(0)))
+    return made
+
+
+def _allocate(repo: BusinessRepository, stock: dict[str, Decimal], today_lines: list[tuple[str, int]],
+              booked_lines: list[tuple[str, int]], extra: dict[str, int],
+              ) -> tuple[dict[str, int], dict[str, str | None], dict[str, int]]:
+    """Per product: units that can be made for the target day (booked, then typical, then spare), and the
+    ingredient that limits it."""
+    left = dict(stock)
+    cut: dict[str, str] = {}  # product -> the ingredient that cut it short
+    for product_id, units in today_lines:
+        _make(repo, product_id, units, left)
+    made: dict[str, int] = {}
+    used: dict[tuple[str, str], Decimal] = {}
+    remainder: dict[str, Decimal] = {}
+    for product_id, units in booked_lines:
+        made[product_id] = made.get(product_id, 0) + _make(repo, product_id, units, left, cut, used, remainder)
+    # For booked orders cut short: the limiting ingredient they had = what they used + the unusable remainder.
+    available = {p: math.floor(used.get((p, cut[p]), Decimal(0)) + r) for p, r in remainder.items() if p in cut}
+    # Typical demand on top of bookings: what is left of each ingredient is shared in proportion to need.
+    want = {p: n for p, n in extra.items() if n > 0}
+    need = _needs(repo, want)
+    share = {i: min(Decimal(1), max(Decimal(0), left.get(i, Decimal(0))) / n) for i, n in need.items() if n > 0}
+    used: dict[str, Decimal] = {}
+    for product_id, units in want.items():
+        recipe = [l for l in repo.get_recipe(product_id) if l.qty_per_unit > 0]
+        fits = {l.ingredient_id: math.floor(units * share.get(l.ingredient_id, Decimal(1))) for l in recipe}
+        extra_made = min([units, *fits.values()])
+        if extra_made < units and fits:
+            cut.setdefault(product_id, min(fits, key=fits.get))
+        made[product_id] = made.get(product_id, 0) + extra_made
+        for l in recipe:
+            used[l.ingredient_id] = used.get(l.ingredient_id, Decimal(0)) + l.qty_per_unit * extra_made
+    for i, amount in used.items():
+        left[i] = left.get(i, Decimal(0)) - amount
+    # Spare: what this product alone could still make from the leftovers ("up to N").
+    capacity: dict[str, int] = {}
+    binding: dict[str, str | None] = {}
+    wanted = {p: n for p, n in booked_lines}
+    for p, n in booked_lines:
+        wanted[p] = 0
+    for p, n in booked_lines:
+        wanted[p] += n
+    for p, n in want.items():
+        wanted[p] = wanted.get(p, 0) + n
+    for product_id in {*made, *extra}:
+        spare, limit = _capacity(repo, product_id, {i: max(Decimal(0), v) for i, v in left.items()})
+        short = made.get(product_id, 0) < wanted.get(product_id, 0)
+        # A product whose own demand was cut has no spare; the leftovers belong to no one in particular.
+        capacity[product_id] = made.get(product_id, 0) + (0 if short else spare)
+        binding[product_id] = cut.get(product_id, limit) if short else limit
+    return capacity, binding, available
+
+
 def assess_fulfilment(
     repo: BusinessRepository, today: date, target_date: date, what_if: Hypothetical | None = None,
     weeks: int = DEFAULT_WEEKS,
@@ -136,21 +218,26 @@ def assess_fulfilment(
         pending_by_item[item.id] = repo.list_purchases(ingredient_id=item.id, open_only=True)
     pending = {i: sum(p.outstanding_g for p in ps) for i, ps in pending_by_item.items()}
 
+    ok = lambda lines: [(p, n) for p, n in lines if p not in needs_config]  # noqa: E731
+    today_lines = ok(_lines(repo, today, what_if)) if today != target_date else []
+    booked_lines = ok(_lines(repo, target_date, what_if))
+    booked_lines += [(p, n) for p, n in (what_if.extra_demand.items() if what_if else ()) if p not in needs_config]
+    extra = {p: units - booked.get(p, 0) for p, units in demand.items() if p not in needs_config}
+    cap_now_by, binding_by, available_by = _allocate(repo, stock, today_lines, booked_lines, extra)
+    cap_if_by, _, _ = _allocate(repo, {i: s + pending.get(i, 0) for i, s in stock.items()}, today_lines, booked_lines, extra)
+
     products: list[ProductRisk] = []
     for product_id, units in demand.items():
         if product_id in needs_config:
             continue
-        # What this product can use: stock minus today's orders and the other products' demand.
-        available = {i: s - need_today.get(i, 0)
-                     - sum(n.get(i, 0) for p, n in need_by_product.items() if p != product_id)
-                     for i, s in stock.items()}
-        cap_now, binding = _capacity(repo, product_id, available)
-        cap_if, _ = _capacity(repo, product_id, {i: a + pending.get(i, 0) for i, a in available.items()})
+        cap_now, binding = cap_now_by.get(product_id, 0), binding_by.get(product_id)
+        cap_if = cap_if_by.get(product_id, 0)
         mean, weeks_found = typical[product_id]
         b = booked.get(product_id, 0)
         products.append(ProductRisk(
             product_id=product_id, booked=b, booked_actual=booked_actual.get(product_id, 0), typical=mean, weeks_found=weeks_found, demand=units,
             capacity_now=cap_now, capacity_if_arrives=cap_if, binding_ingredient=binding,
+            limit_available=available_by.get(product_id),
             gap_now=max(0, units - cap_now), gap_if_arrives=max(0, units - cap_if), booked_covered=cap_now >= b,
         ))
 

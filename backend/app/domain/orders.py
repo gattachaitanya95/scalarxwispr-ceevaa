@@ -80,19 +80,27 @@ def editable_order(repo: BusinessRepository, order_id: str) -> SalesOrder:
 
 def propose_update(
     repo: BusinessRepository, today: date, order_id: str, quantity: int | None = None,
-    fulfilment_date: date | None = None, fulfilment_time: str | None = None,
+    fulfilment_date: date | None = None, fulfilment_time: str | None = None, product_id: str | None = None,
 ) -> dict[str, Any]:
+    """One change to one order: quantity, date, time and/or the product itself (a wrong product is corrected
+    here, keeping the order's id and its source note, never by cancel + re-add)."""
     order = editable_order(repo, order_id)
-    if quantity is None and fulfilment_date is None and fulfilment_time is None:
-        raise BusinessDataError("What should change: the quantity, the date or the time?")
-    if quantity is not None and len(order.lines) != 1:
+    if product_id is not None and product_id == order.lines[0].product_id:
+        product_id = None
+    if quantity is None and fulfilment_date is None and fulfilment_time is None and product_id is None:
+        raise BusinessDataError("What should change: the product, the quantity, the date or the time?")
+    if (quantity is not None or product_id is not None) and len(order.lines) != 1:
         raise BusinessDataError(f"{order.id} has several products; say which line to change")
+    product = repo.get_product(product_id) if product_id else None
+    if product_id and (product is None or not repo.get_recipe(product_id)):
+        raise BusinessDataError(f"Unknown product '{product_id}'")
     if quantity is not None and quantity <= 0:
         raise BusinessDataError("Use cancel to remove an order; a quantity must be more than zero")
     if fulfilment_date is not None and fulfilment_date < today:
         raise BusinessDataError(f"{fulfilment_date:%d %b} is in the past")
     return {
         "order_id": order.id, "customer_name": order.customer_name, "product_id": order.lines[0].product_id,
+        "new_product_id": product_id, "new_unit_price": str(product.price) if product and product.price is not None else None,
         "old_quantity": order.lines[0].quantity, "quantity": quantity,
         "old_fulfilment_date": order.fulfilment_date.isoformat(),
         "fulfilment_date": fulfilment_date.isoformat() if fulfilment_date else None,
@@ -103,8 +111,14 @@ def propose_update(
 def apply_update(repo: BusinessRepository, payload: dict[str, Any], now: datetime) -> SalesOrder:
     order = editable_order(repo, payload["order_id"])
     lines = None
-    if payload.get("quantity") is not None:
-        lines = [order.lines[0].model_copy(update={"quantity": payload["quantity"]})]
+    if payload.get("quantity") is not None or payload.get("new_product_id"):
+        update: dict[str, Any] = {}
+        if payload.get("quantity") is not None:
+            update["quantity"] = payload["quantity"]
+        if payload.get("new_product_id"):
+            price = payload.get("new_unit_price")
+            update |= {"product_id": payload["new_product_id"], "unit_price": Decimal(price) if price else None}
+        lines = [order.lines[0].model_copy(update=update)]
     return repo.update_sales_order(
         order.id, now, lines=lines,
         fulfilment_date=date.fromisoformat(payload["fulfilment_date"]) if payload.get("fulfilment_date") else None,

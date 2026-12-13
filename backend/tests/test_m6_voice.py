@@ -52,3 +52,18 @@ def test_overview_numbers_are_the_engines_even_when_products_share_butter(svc):
     cupcake = next(o for o in state["outlook"] if o["product_id"] == "cupcake")
     assert f"only {cupcake['capacity_now']} of the 124 booked cupcakes" in risk  # same number on screen and in voice
     assert cupcake["status"] == "bookings_at_risk" and state["risk"]["text"].startswith("Tomorrow:")
+
+
+def test_records_lists_every_order_customer_invoice_po_and_item(svc):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    _yes(svc, execute(svc, "propose_sales_order", {"customer": "Sunrise School", "product_id": "cupcake",
+                                                   "quantity": 100, "fulfilment_date": "tomorrow"}))
+    with TestClient(app) as client:
+        r = client.get("/api/records").json()
+    assert any(o["customer"] == "Sunrise School" and o["items"][0]["quantity"] == 100 for o in r["orders"])
+    assert r["orders"] == sorted(r["orders"], key=lambda o: (o["date"], o["time"] or ""), reverse=True)
+    assert {c["name"] for c in r["customers"]} >= {"Sunrise School"} and r["stock"][0]["on_hand"]
+    po = next(p for p in r["purchase_orders"] if p["id"] == "PO-501")
+    assert po["lines"][0]["outstanding"] == "1 kg"

@@ -31,6 +31,13 @@ class SessionRequest(BaseModel):
     resume: bool = False
 
 
+def caption_names(svc: Services) -> list[str]:
+    """Product and item names, plain ("Red Velvet Cake", "Cupcake Liners"), for correcting misheard captions."""
+    import re
+    names = [p.name for p in svc.repo.list_products()] + [i.name for i in svc.repo.list_ingredients()]
+    return sorted({re.sub(r"\s*\(.*?\)", "", n).strip() for n in names})
+
+
 @router.post("/session")
 def create_session(body: SessionRequest) -> dict:
     """Short-lived, single-use token for the voice WebSocket. The Gemini key never leaves the server."""
@@ -79,7 +86,8 @@ async def voice_ws(ws: WebSocket, token: str = "", svc: Services = Depends(get_s
         ) as session:
             relay = LiveRelay(svc, session, conversation, ws.send_json, ws.send_bytes,
                               on_change=lambda why: after_change(svc, why),
-                              romanize=Romanizer(settings.gemini_api_key, settings.gemini_text_model))
+                              romanize=Romanizer(settings.gemini_api_key, settings.gemini_text_model,
+                                                 names=caption_names(svc)))
             await ws.send_json({"type": "session.ready", "conversation_id": conversation.id,
                                 "conversation_created": created, "model": settings.gemini_live_model})
             tasks = {

@@ -1,0 +1,44 @@
+id,supplier_id,supplier_name,order_date,expected_date,expected_time,status,terms
+PO-441,lakshmi_dairy,Lakshmi Dairy,2026-10-12,2026-10-13,10:00,received,Cash on delivery
+PO-442,annapurna_mills,Annapurna Mills,2026-10-12,2026-10-13,10:00,received,7 days credit
+PO-443,sri_sai_poultry,Sri Sai Poultry,2026-10-12,2026-10-13,10:00,received,Cash on delivery
+PO-444,deccan_bakers,Deccan Bakers Supply,2026-10-12,2026-10-14,10:00,received,15 days credit
+PO-445,monda_fresh,Monda Fresh Produce,2026-10-11,2026-10-13,10:00,received,Cash on delivery
+PO-446,lakshmi_dairy,Lakshmi Dairy,2026-10-20,2026-10-22,10:00,received,Cash on delivery
+PO-447,annapurna_mills,Annapurna Mills,2026-10-19,2026-10-20,10:00,received,7 days credit
+PO-448,sri_sai_poultry,Sri Sai Poultry,2026-10-19,2026-10-21,10:00,received,Cash on delivery
+PO-449,deccan_bakers,Deccan Bakers Supply,2026-10-18,2026-10-20,10:00,received,15 days credit
+PO-450,monda_fresh,Monda Fresh Produce,2026-10-20,2026-10-21,10:00,received,Cash on delivery
+PO-451,lakshmi_dairy,Lakshmi Dairy,2026-10-27,2026-10-29,10:00,received,Cash on delivery
+PO-452,annapurna_mills,Annapurna Mills,2026-10-25,2026-10-26,10:00,received,7 days credit
+PO-453,sri_sai_poultry,Sri Sai Poultry,2026-10-25,2026-10-27,10:00,received,Cash on delivery
+PO-454,deccan_bakers,Deccan Bakers Supply,2026-10-27,2026-10-29,10:00,received,15 days credit
+PO-455,monda_fresh,Monda Fresh Produce,2026-10-25,2026-10-27,10:00,received,Cash on delivery
+PO-456,lakshmi_dairy,Lakshmi Dairy,2026-11-01,2026-11-02,10:00,received,Cash on delivery
+PO-457,annapurna_mills,Annapurna Mills,2026-11-03,2026-11-05,10:00,received,7 days credit
+PO-458,sri_sai_poultry,Sri Sai Poultry,2026-11-03,2026-11-05,10:00,received,Cash on delivery
+PO-459,deccan_bakers,Deccan Bakers Supply,2026-11-02,2026-11-03,10:00,received,15 days credit
+PO-460,monda_fresh,Monda Fresh Produce,2026-11-01,2026-11-03,10:00,received,Cash on delivery
+PO-461,lakshmi_dairy,Lakshmi Dairy,2026-11-10,2026-11-12,10:00,received,Cash on delivery
+PO-462,annapurna_mills,Annapurna Mills,2026-11-09,2026-11-10,10:00,received,7 days credit
+PO-463,sri_sai_poultry,Sri Sai Poultry,2026-11-09,2026-11-11,10:00,received,Cash on delivery
+PO-464,deccan_bakers,Deccan Bakers Supply,2026-11-08,2026-11-10,10:00,received,15 days credit
+PO-465,monda_fresh,Monda Fresh Produce,2026-11-10,2026-11-12,10:00,received,Cash on delivery
+PO-466,lakshmi_dairy,Lakshmi Dairy,2026-11-16,2026-11-18,10:00,received,Cash on delivery
+PO-467,annapurna_mills,Annapurna Mills,2026-11-15,2026-11-16,10:00,received,7 days credit
+PO-468,sri_sai_poultry,Sri Sai Poultry,2026-11-16,2026-11-17,10:00,received,Cash on delivery
+PO-469,deccan_bakers,Deccan Bakers Supply,2026-11-16,2026-11-18,10:00,received,15 days credit
+PO-470,monda_fresh,Monda Fresh Produce,2026-11-17,2026-11-19,10:00,received,Cash on delivery
+PO-471,lakshmi_dairy,Lakshmi Dairy,2026-11-22,2026-11-23,10:00,received,Cash on delivery
+PO-472,annapurna_mills,Annapurna Mills,2026-11-23,2026-11-24,10:00,received,7 days credit
+PO-473,sri_sai_poultry,Sri Sai Poultry,2026-11-23,2026-11-24,10:00,received,Cash on delivery
+PO-474,deccan_bakers,Deccan Bakers Supply,2026-11-24,2026-11-25,10:00,received,15 days credit
+PO-475,monda_fresh,Monda Fresh Produce,2026-11-23,2026-11-25,10:00,received,Cash on delivery
+PO-476,lakshmi_dairy,Lakshmi Dairy,2026-11-29,2026-12-01,10:00,received,Cash on delivery
+PO-477,annapurna_mills,Annapurna Mills,2026-12-01,2026-12-03,10:00,received,7 days credit
+PO-478,sri_sai_poultry,Sri Sai Poultry,2026-11-30,2026-12-01,10:00,received,Cash on delivery
+PO-479,deccan_bakers,Deccan Bakers Supply,2026-11-29,2026-11-30,10:00,received,15 days credit
+PO-480,monda_fresh,Monda Fresh Produce,2026-11-30,2026-12-02,10:00,received,Cash on delivery
+PO-498,annapurna_mills,Annapurna Mills,2026-12-01,2026-12-04,11:00,received,7 days credit
+PO-501,lakshmi_dairy,Lakshmi Dairy,2026-12-07,2026-12-08,18:00,open,Cash on delivery
+PO-502,sri_sai_poultry,Sri Sai Poultry,2026-12-08,2026-12-09,07:00,open,Cash on delivery

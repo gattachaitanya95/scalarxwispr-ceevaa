@@ -1,7 +1,7 @@
 # M6: the story by voice — gate checklist
 
 One continuous voice session, key mode. Expected numbers are the engine's and match the API and the
-**Why this number?** panel. Start from a fresh demo (**Demo → Reset**, your choice: it clears your own test
+**Why?** panel. Start from a fresh demo (**Demo → Reset**, your choice: it clears your own test
 orders). Speak in any language; the lines below are Hindi examples.
 
 Automated: backend 253 tests pass (story end to end through the API, judge-prompt facts, dropped-session expiry).

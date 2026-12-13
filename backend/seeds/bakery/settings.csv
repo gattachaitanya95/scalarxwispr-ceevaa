@@ -1,0 +1,11 @@
+key,value
+business_name,Sweet Crumbs Bakery
+business_type,bakery
+city,Hyderabad
+timezone,Asia/Kolkata
+currency,INR
+tax_profile,not_configured
+item_label,ingredient
+requirement_label,recipe
+fixture,bakery-v1
+fixture_today,2026-12-08

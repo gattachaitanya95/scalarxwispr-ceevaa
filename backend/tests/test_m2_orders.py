@@ -153,7 +153,10 @@ def test_t20_two_products_never_claim_the_same_butter(svc):
     assert butter.required == 124 * 20 + 200 * 8  # 4,080 g for both products together
     assert butter.short == butter.required - 2400
     caps = {p.product_id: p.capacity_now for p in risk.products}
-    assert caps == {"cupcake": 40, "cookie": 0}  # each after the other's demand is set aside
+    # Orders are made in the order they are due (the cookie order has no time, so it is last): the booked
+    # cupcakes get the butter first. The old rule set each product's whole demand aside for the other and left
+    # 1.6 kg idle (40 cupcakes, 0 cookies).
+    assert caps == {"cupcake": 120, "cookie": 0}
     assert caps["cupcake"] * 20 + caps["cookie"] * 8 <= 2400  # no double claim
 
 

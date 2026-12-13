@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ..business_data.base import BusinessDataError, NeedsClarification
 
+BRIEF_ALL = 4  # up to this many orders today, each is read out; beyond, only the ones still to hand over
 STATUS_WORDS = {"fulfilled": "completed", "ready": "ready for collection", "confirmed": "confirmed"}
 from ..domain.briefing import build_briefing
 from ..domain.capacity import ingredient_requirements, plain_number, production_capacity
@@ -30,7 +31,7 @@ from ..domain.events import BusinessEvent, record as record_event
 from ..domain.units import normalize_quantity
 from ..storage.state import IST
 from ..monitoring.checks import check_due_commitments, create_purchase_watch
-from .format import clock_time, counted, day_name, ingredient_name, join_list, product_name, qty
+from .format import clock_time, counted, day_name, due_phrase, ingredient_name, join_list, product_name, qty
 from .situation import render, situation
 
 if TYPE_CHECKING:
@@ -132,11 +133,25 @@ def require_product(svc: "Services", product_id: str):
     return product
 
 
+def pack_phrase(repo, item_id: str, size: int) -> str:
+    """'500 g packs', but 'packs of 30 eggs' for counted items (never '30 eggs packs')."""
+    amount = qty(repo, item_id, size)
+    item = repo.get_ingredient(item_id)
+    return f"packs of {amount}" if item and item.base_unit == "piece" else f"{amount} packs"
+
+
+def item_amount(repo, item_id: str, amount: int) -> str:
+    """'3 kg butter', but '180 eggs' (a counted amount already names the item)."""
+    item = repo.get_ingredient(item_id)
+    text = qty(repo, item_id, amount)
+    return text if item and item.base_unit == "piece" else f"{text} {ingredient_name(repo, item_id)}"
+
+
 def deliveries_phrase(svc: "Services", purchases: list[Any]) -> str:
     """"Lakshmi Dairy's 1 kg butter delivery due 6:00 PM today (not yet received)"."""
     repo, today = svc.repo, svc.clock.today()
     return join_list([
-        f"{p.supplier_name}'s {qty(repo, p.ingredient_id, p.outstanding_g)} {ingredient_name(repo, p.ingredient_id)} "
+        f"{p.supplier_name}'s {item_amount(repo, p.ingredient_id, p.outstanding_g)} "
         f"delivery due {clock_time(p.expected_at)} {day_name(p.expected_at.date(), today)} (not yet received)"
         for p in purchases
     ])
@@ -235,16 +250,21 @@ def get_business_briefing(svc: "Services", args: BriefingArgs) -> ToolResult:
     today_word = day_name(day, svc.clock.today())
     parts = []
     if b.today_orders:
+        # A busy day reads out only what is still to hand over; completed orders are a count.
+        listed = b.today_orders if len(b.today_orders) <= BRIEF_ALL else [o for o in b.today_orders
+                                                                           if o.status != "fulfilled"]
         # Name each customer: two orders of the same size must not read like a repetition.
         items = join_list([f"{counted(repo, o.product_id, o.quantity)} for {o.customer}"
                            + ("" if o.status == "confirmed" else f" ({STATUS_WORDS.get(o.status, o.status)})")
-                           for o in b.today_orders])
+                           for o in listed])
         status = join_list([f"{n} {STATUS_WORDS.get(k, k)}" for k, n in b.today_status.items()])
-        parts.append(f"You have {len(b.today_orders)} orders {today_word}: {status}. {items[0].upper() + items[1:]}.")
+        lead = "" if listed is b.today_orders else "Still to hand over: "
+        text = (lead + items) if lead else (items[0].upper() + items[1:])
+        parts.append(f"You have {len(b.today_orders)} orders {today_word}: {status}." + (f" {text}." if listed else ""))
         per_product: dict[str, int] = {}
-        for o in b.today_orders:
+        for o in listed:
             per_product[o.product_id] = per_product.get(o.product_id, 0) + o.quantity
-        repeated = [pid for pid in per_product if sum(1 for o in b.today_orders if o.product_id == pid) > 1]
+        repeated = [pid for pid in per_product if sum(1 for o in listed if o.product_id == pid) > 1]
         if repeated:
             parts.append("In total: " + join_list([counted(repo, pid, per_product[pid]) for pid in repeated]) + ".")
     else:
@@ -276,7 +296,7 @@ def get_inventory(svc: "Services", args: InventoryArgs) -> ToolResult:
 
 
 class RecipeArgs(BaseModel):
-    product_id: str = Field(..., description="Product id: cupcake, cake_1kg or cookie")
+    product_id: str = Field(..., description="Product id from the PRODUCTS list in the instructions, e.g. cupcake")
     units: int = Field(..., ge=0, le=10000, description="Number of units to make")
 
 
@@ -490,8 +510,8 @@ def get_sales_orders(svc: "Services", args: SalesOrdersArgs) -> ToolResult:
     if not orders:
         return ToolResult(summary="No matching orders.", data={"orders": []})
     parts = [f"{o.id}: {join_list([counted(svc.repo, line.product_id, line.quantity) for line in o.lines])} for "
-             f"{o.customer_name}, due {day_name(o.fulfilment_date, svc.clock.today())}"
-             + (f" at {o.fulfilment_time}" if o.fulfilment_time else "") + f" ({STATUS_WORDS.get(o.status, o.status)})"
+             f"{o.customer_name}, due {due_phrase(o.fulfilment_date, o.fulfilment_time, svc.clock.today())}"
+             + f" ({STATUS_WORDS.get(o.status, o.status)})"
              for o in orders]
     # Totals per day and product, so a "how many" question is answered from the engine, never added up by the model.
     totals: dict[tuple[date, str], int] = {}
@@ -499,9 +519,12 @@ def get_sales_orders(svc: "Services", args: SalesOrdersArgs) -> ToolResult:
     for o in active:
         for line in o.lines:
             totals[(o.fulfilment_date, line.product_id)] = totals.get((o.fulfilment_date, line.product_id), 0) + line.quantity
+    by_day: dict[date, list[str]] = {}
+    for (d, pid), n in totals.items():  # only products on more than one order need adding up
+        if sum(1 for o in active if o.fulfilment_date == d for l in o.lines if l.product_id == pid) > 1:
+            by_day.setdefault(d, []).append(counted(svc.repo, pid, n))
     total_text = "; ".join(f"{day_name(d, svc.clock.today())}: {len([o for o in active if o.fulfilment_date == d])} "
-                           f"active orders, {counted(svc.repo, pid, n)} in total" for (d, pid), n in totals.items()
-                           if sum(1 for o in active if o.fulfilment_date == d for l in o.lines if l.product_id == pid) > 1)
+                           f"active orders, {join_list(items)} in total" for d, items in by_day.items())
     return ToolResult(summary="; ".join(parts) + "." + (f" Totals: {total_text}." if total_text else ""), data={"orders": [o.model_dump(mode="json") for o in orders]},
                       source_refs=[f"sales_orders:{o.id}" for o in orders])
 
@@ -528,7 +551,7 @@ def propose_sales_order(svc: "Services", args: ProposeOrderArgs) -> ToolResult:
     readback = f"Add an order: {what} for {payload['customer_name']}, due {due}?"
     action = svc.actions.propose("create_order", payload, readback)
     facts = [f"Customer: {payload['customer_name']}" + (" (new customer)" if payload["new_customer"] else ""),
-             f"Order: {what}", f"Due: {due}" + (f" at {args.fulfilment_time}" if args.fulfilment_time else "")]
+             f"Order: {what}", f"Due: {due_phrase(date.fromisoformat(payload['fulfilment_date']), args.fulfilment_time, svc.clock.today())}"]
     if payload["possible_duplicate"]:
         facts.append(f"WARNING: {payload['possible_duplicate']} already has the same order; ask if this is a repeat")
     return ToolResult(summary=f"{ASK_OWNER} " + ". ".join(facts) + ".",
@@ -538,6 +561,8 @@ def propose_sales_order(svc: "Services", args: ProposeOrderArgs) -> ToolResult:
 
 class ProposeOrderUpdateArgs(BaseModel):
     order_id: str = Field(..., description="Order id, e.g. SO-SUN-001")
+    product_id: str | None = Field(None, description="The right product, when the order has the wrong one (e.g. "
+                                   "the owner says it is cupcakes, not cake). Never cancel and re-add for this")
     quantity: int | None = Field(None, gt=0, le=10000, description="New total quantity")
     fulfilment_date: str | None = Field(None, description="New due date: today, tomorrow, a weekday or YYYY-MM-DD")
     fulfilment_time: str | None = Field(None, max_length=10, description="New due time, HH:MM")
@@ -549,9 +574,14 @@ class ProposeOrderUpdateArgs(BaseModel):
 def propose_order_update(svc: "Services", args: ProposeOrderUpdateArgs) -> ToolResult:
     payload = orders_service.propose_update(
         svc.repo, svc.clock.today(), args.order_id, args.quantity,
-        parse_day(svc, args.fulfilment_date) if args.fulfilment_date else None, args.fulfilment_time)
+        parse_day(svc, args.fulfilment_date) if args.fulfilment_date else None, args.fulfilment_time,
+        product_id=args.product_id)
     changes = []
-    if payload["quantity"] is not None:
+    if payload["new_product_id"]:
+        units = payload["quantity"] or payload["old_quantity"]
+        changes.append(f"{counted(svc.repo, payload['product_id'], payload['old_quantity'])} to "
+                       f"{counted(svc.repo, payload['new_product_id'], units)}")
+    if payload["quantity"] is not None and not payload["new_product_id"]:
         changes.append(f"quantity {payload['old_quantity']} to {payload['quantity']}")
     if payload["fulfilment_date"]:
         changes.append(f"due date to {day_name(date.fromisoformat(payload['fulfilment_date']), svc.clock.today())}")
@@ -595,12 +625,65 @@ class FulfilmentArgs(BaseModel):
     what_if_unit: str | None = Field(None, max_length=20, description=UNIT_HELP)
 
 
+# The last fulfilment check per conversation, so "explain that" right after a what-if explains the what-if.
+# Kept on the services object (one per database), never shared across sessions or tests.
+def _last_checks(svc: "Services") -> dict[str | None, FulfilmentArgs]:
+    return svc.__dict__.setdefault("_last_fulfilment_checks", {})
+
+
+_WHAT_IF_FIELDS = ("what_if_order_id", "what_if_order_quantity", "what_if_product_id", "what_if_extra_quantity",
+                   "what_if_ingredient_id", "what_if_used_quantity", "what_if_use_all", "what_if_unit")
+
+
+def _is_what_if(args: FulfilmentArgs) -> bool:
+    return any(getattr(args, f) for f in _WHAT_IF_FIELDS)
+
+
+def _conversation() -> str | None:
+    from ..storage.actions import current_conversation
+    return current_conversation.get()
+
+
 @tool("assess_fulfilment_risk",
       "Can every order and typical demand for a day be made? Checks all ingredients across all products, "
       "today's unmade orders first. With what_if_* fields it answers a hypothetical WITHOUT changing anything: "
       "an order at another quantity, a new order, or an ingredient used (an amount, or all of it).",
       FulfilmentArgs)
 def assess_fulfilment_risk(svc: "Services", args: FulfilmentArgs) -> ToolResult:
+    _last_checks(svc)[_conversation()] = args
+    risk, target = _risk_for(svc, args)
+    refs = ["inventory_items:*", "product_requirements:*", f"sales_orders@{target.isoformat()}", "sales_history:*"]
+    return ToolResult(summary=risk_summary(svc, risk), data=risk.model_dump(mode="json") | {"at_risk": risk.at_risk},
+                      source_refs=refs)
+
+
+@tool("explain_calculation",
+      "Use WHENEVER the owner asks how a number was worked out ('kaise', 'how', 'why only 68', 'calculation "
+      "samjhao', 'where did that come from'). Pass the same day and what_if_* fields as the question it explains. "
+      "Returns the engine's own working: how many can be made and the limiting ingredient, and what each short "
+      "item needs. Never explain a calculation from memory.",
+      FulfilmentArgs)
+def explain_calculation(svc: "Services", args: FulfilmentArgs) -> ToolResult:
+    from .situation import how_lines
+
+    previous = _last_checks(svc).get(_conversation())
+    if not _is_what_if(args) and args.fulfilment_date is None and previous is not None and _is_what_if(previous):
+        args = previous  # "explain that" right after a what-if: the scenario just discussed, not the real day
+    risk, target = _risk_for(svc, args)
+    how = how_lines(svc, risk)
+    head = f"WHAT-IF ONLY ({risk.hypothetical}); nothing was recorded. " if risk.hypothetical else ""
+    if not how:
+        how = (f"Nothing is short for {day_name(target, svc.clock.today())}: every booked order and a typical "
+               f"{target:%A} can be made, so there is no shortage to explain.")
+    refs = ["inventory_items:*", "product_requirements:*", f"sales_orders@{target.isoformat()}", "sales_history:*"]
+    return ToolResult(
+        summary=(f"{head}Explain step by step, starting with the number the owner asked about; these are the engine's "
+                 f"own figures. HOW (only when asked to explain a number; use these figures, never work one out): {how}"),
+        data={"target_date": target.isoformat(), "hypothetical": risk.hypothetical}, source_refs=refs)
+
+
+def _risk_for(svc: "Services", args: FulfilmentArgs):
+    """The fulfilment check for a day, with the what-if applied in memory (shared by the check and its working)."""
     target = parse_day(svc, args.fulfilment_date)
     what_if: Hypothetical | None = None
     labels: list[str] = []
@@ -624,10 +707,7 @@ def assess_fulfilment_risk(svc: "Services", args: FulfilmentArgs) -> ToolResult:
                       else f" of {ingredient_name(svc.repo, item.id)}") + " used")
     if labels:
         what_if = patch.model_copy(update={"label": join_list(labels)})
-    risk = assess_fulfilment(svc.repo, svc.clock.today(), target, what_if)
-    refs = ["inventory_items:*", "product_requirements:*", f"sales_orders@{target.isoformat()}", "sales_history:*"]
-    return ToolResult(summary=risk_summary(svc, risk), data=risk.model_dump(mode="json") | {"at_risk": risk.at_risk},
-                      source_refs=refs)
+    return assess_fulfilment(svc.repo, svc.clock.today(), target, what_if), target
 
 
 class TrendArgs(BaseModel):
@@ -787,8 +867,12 @@ def _purchase_facts(svc: "Services", item, plan, promised: bool) -> list[str]:
     repo, today = svc.repo, svc.clock.today()
     q = lambda value: qty(repo, item.id, value)  # noqa: E731
     c, name, day = plan.chosen, item.name.lower(), day_name(plan.target_date, today)
-    open_pos = repo.list_purchases(item.id, open_only=True)
+    open_pos = [p for p in repo.list_purchases(item.id, open_only=True) if p.id not in plan.overdue_ids]
+    late = [p for p in repo.list_purchases(item.id, open_only=True) if p.id in plan.overdue_ids]
     facts = [f"Item: {name}"]
+    if late:
+        facts.append(f"Not counted: {deliveries_phrase(svc, late)} is past its due time and not received, so this "
+                     f"backup does not rely on it; if it still comes, the extra is spare")
     if plan.requested is None:
         facts.append(f"For today's orders and {day}'s demand it needs {q(plan.required)}; on hand {q(plan.on_hand)}"
                      + (f"; still to arrive on open orders {q(plan.outstanding)} ({deliveries_phrase(svc, open_pos)})"
@@ -797,7 +881,7 @@ def _purchase_facts(svc: "Services", item, plan, promised: bool) -> list[str]:
     else:
         facts.append(f"Amount the owner asked for: {q(plan.requested)}")
     pack = f"{c.packs} pack{'s' if c.packs > 1 else ''} of {q(c.pack_size)}"
-    facts.append(f"Supplier: {c.supplier_name}, sells {name} in {q(c.pack_size)} packs, so the order is {pack} = "
+    facts.append(f"Supplier: {c.supplier_name}, sells {name} in {pack_phrase(repo, item.id, c.pack_size)}, so the order is {pack} = "
                  f"{q(c.quantity)}" + (f" ({q(c.quantity - plan.residual)} spare)"
                                       if plan.requested is None and c.quantity > plan.residual else ""))
     facts.append(f"Price: {money(c.total)}" + (f" ({money(c.price_per_pack)} per pack)" if c.price_per_pack and c.packs > 1
@@ -977,6 +1061,9 @@ def get_sales_summary(svc: "Services", args: SalesSummaryArgs) -> ToolResult:
                       data={"days": args.days, "total": str(total) if priced else None}, source_refs=refs)
 
 
+TOP_CUSTOMERS = 8  # "all customers" names the biggest eight, then a count
+
+
 class CustomerArgs(BaseModel):
     customer: str | None = Field(None, description="One customer's name; default all customers ranked by value")
 
@@ -992,19 +1079,23 @@ def get_customer_summary(svc: "Services", args: CustomerArgs) -> ToolResult:
             return ToolResult(summary=f"{NO_DATA}: no orders from {args.customer}.", data={"customers": []})
     by: dict[str, dict[str, Any]] = {}
     for o in orders:
-        c = by.setdefault(o.customer_name, {"orders": 0, "value": Decimal(0), "priced": True, "ids": [], "lines": []})
+        c = by.setdefault(o.customer_name, {"orders": 0, "value": Decimal(0), "priced": True, "ids": [], "units": {}})
         c["orders"] += 1
         c["ids"].append(o.id)
         for line in o.lines:
-            c["lines"].append(counted(svc.repo, line.product_id, line.quantity))
+            c["units"][line.product_id] = c["units"].get(line.product_id, 0) + line.quantity
             if line.total is None:
                 c["priced"] = False
             else:
                 c["value"] += line.total
     ranked = sorted(by.items(), key=lambda kv: kv[1]["value"], reverse=True)
-    parts = [f"{name}: {c['orders']} order{'s' if c['orders'] != 1 else ''} ({join_list(c['lines'])})"
-             + (f", {money(c['value'])}" if c["priced"] else ", price not set") for name, c in ranked]
-    return ToolResult(summary="Customers by order value: " + "; ".join(parts) + ". Orders on record only.",
+    shown = ranked if args.customer else ranked[:TOP_CUSTOMERS]
+    parts = [f"{name}: {c['orders']} order{'s' if c['orders'] != 1 else ''} ("
+             + join_list([counted(svc.repo, p, n) for p, n in sorted(c["units"].items(), key=lambda kv: -kv[1])])
+             + ")" + (f", {money(c['value'])}" if c["priced"] else ", price not set") for name, c in shown]
+    more = len(ranked) - len(shown)
+    return ToolResult(summary="Customers by order value: " + "; ".join(parts)
+                      + (f"; and {more} more customers" if more else "") + ". Orders on record only.",
                       data={"customers": [{"name": n, "orders": c["orders"], "value": str(c["value"])}
                                           for n, c in ranked]},
                       source_refs=[f"sales_orders:{i}" for _, c in ranked for i in c["ids"]])
@@ -1027,7 +1118,7 @@ def get_supplier_summary(svc: "Services", args: SupplierArgs) -> ToolResult:
     today = svc.clock.today()
     parts, refs = [], []
     for s in suppliers:
-        sells = [f"{ingredient_name(svc.repo, i.ingredient_id)} in {qty(svc.repo, i.ingredient_id, i.pack_size)} packs"
+        sells = [f"{ingredient_name(svc.repo, i.ingredient_id)} in {pack_phrase(svc.repo, i.ingredient_id, i.pack_size)}"
                  + (f" at {money(i.price_per_pack)}" if i.price_per_pack is not None else " (price unknown)")
                  for i in svc.repo.list_supplier_items() if i.supplier_id == s.id]
         mine = [po for po in pos if po.supplier_id == s.id and po.status != "cancelled"]
@@ -1070,6 +1161,8 @@ class ProposeNoteArgs(BaseModel):
     quantity: int | None = Field(None, gt=0, le=10000, description="Only if the owner corrected or confirmed it")
     fulfilment_date: str | None = Field(None, description="today, tomorrow, a weekday or YYYY-MM-DD; only if corrected")
     fulfilment_time: str | None = Field(None, max_length=10, description="HH:MM; only if corrected or confirmed")
+    product_confirmed: bool = Field(False, description="True only after the owner explicitly said they want a "
+                                    "product that is NOT one of the options the note's check offered")
 
 
 @tool("propose_order_from_note",
@@ -1084,6 +1177,16 @@ def propose_order_from_note(svc: "Services", args: ProposeNoteArgs) -> ToolResul
     changes = {k: v for k, v in {"customer_name": args.customer, "product_description": args.product_id,
                                  "quantity": args.quantity, "fulfilment_day": args.fulfilment_date,
                                  "fulfilment_time": args.fulfilment_time}.items() if v is not None}
+    if args.product_id and doc.status != "imported" and not args.product_confirmed:
+        offered = documents.offered_products(svc, doc)
+        if offered and args.product_id not in {p.id for p in offered}:
+            picked = svc.repo.get_product(args.product_id)
+            names = " or ".join(product_name(svc.repo, p.id) for p in offered)
+            raise NeedsClarification(
+                f"The note says '{doc.fields['product_description'].value}', so the choice is {names}; "
+                f"{product_name(svc.repo, picked.id) if picked else args.product_id} is not one of them. Ask the owner "
+                f"which one they meant. Only if they say they really want that other product, propose again with "
+                f"product_confirmed=true.")
     if changes and doc.status != "imported":
         doc = documents.review(svc, doc.id, changes)
     doc, payload = documents.propose_import(svc, doc.id)
@@ -1096,7 +1199,7 @@ def propose_order_from_note(svc: "Services", args: ProposeNoteArgs) -> ToolResul
     action = svc.actions.propose("create_order", payload, readback)
     facts = [f"From scanned note {doc.id}" + (" (sample extraction, not OCR)" if doc.sample else ""),
              f"Customer: {payload['customer_name']}" + (" (new customer)" if payload["new_customer"] else ""),
-             f"Order: {what}", f"Due: {due}" + (f" at {payload['fulfilment_time']}" if payload["fulfilment_time"] else "")]
+             f"Order: {what}", f"Due: {due_phrase(date.fromisoformat(payload['fulfilment_date']), payload['fulfilment_time'], svc.clock.today())}"]
     if payload["possible_duplicate"]:
         facts.append(f"WARNING: this looks like a duplicate of {payload['possible_duplicate']}; ask if it is a repeat")
     return ToolResult(summary=f"{ASK_OWNER} " + ". ".join(facts) + ".",

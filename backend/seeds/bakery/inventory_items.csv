@@ -1,0 +1,18 @@
+id,name,dimension,base_unit,on_hand,reorder_level,updated_time
+butter,Butter,mass,g,12450,6070,07:30
+flour,Flour (Maida),mass,g,53290,16660,07:30
+sugar,Sugar,mass,g,21220,5900,07:30
+eggs,Eggs,count,piece,232,78,07:30
+milk,Milk,volume,ml,12590,4200,07:30
+chocolate,Chocolate,mass,g,4400,1000,07:30
+cocoa,Cocoa Powder,mass,g,748,170,07:30
+cream,Fresh Cream,volume,ml,990,220,07:30
+cream_cheese,Cream Cheese,mass,g,1200,380,07:30
+vanilla,Vanilla Essence,volume,ml,257,60,07:30
+yeast,Dry Yeast,mass,g,536,120,07:30
+walnuts,Walnuts,mass,g,682,160,07:30
+blueberries,Blueberries (frozen),mass,g,1180,270,07:30
+bananas,Bananas,count,piece,46,10,07:30
+veg_filling,Veg Puff Filling,mass,g,11350,2580,07:30
+cake_box,Cake Box,count,piece,30,5,07:30
+liners,Cupcake Liners,count,piece,328,82,07:30

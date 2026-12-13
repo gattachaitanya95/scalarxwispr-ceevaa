@@ -37,10 +37,14 @@ interface Props {
   onImported: () => void;
   /** Updated note pushed by the event stream (document.ready). */
   pushed?: ScannedNote | null;
+  /** The note is settled (added or rejected, on screen or by voice): the panel can close. */
+  onDone?: () => void;
 }
 
+const SETTLED = new Set(["imported", "rejected"]);
+
 /** Digitise: photograph a handwritten order, check it beside the photo, add it (by voice, or by tap). */
-export function Digitise({ onReady, onImported, pushed }: Props) {
+export function Digitise({ onReady, onImported, pushed, onDone }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [note, setNote] = useState<ScannedNote | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -68,6 +72,24 @@ export function Digitise({ onReady, onImported, pushed }: Props) {
     if (!note || !WORKING.has(note.status)) return;
     const timer = window.setInterval(() => void api.note(note.id).then(show).catch(() => undefined), 1500);
     return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note?.id, note?.status]);
+
+  // While it waits for review, re-check it: the owner may add or reject it by voice instead of here.
+  useEffect(() => {
+    if (!note || (note.status !== "needs_review" && note.status !== "approved")) return;
+    const timer = window.setInterval(() => void api.note(note.id).then((n) => {
+      if (n.status !== note.status) { setNote(n); if (n.status === "imported") onImported(); }
+    }).catch(() => undefined), 2500);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note?.id, note?.status]);
+
+  // Settled: show the outcome briefly, then close the panel.
+  useEffect(() => {
+    if (!note || !SETTLED.has(note.status) || !onDone) return;
+    const timer = window.setTimeout(onDone, 2200);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?.id, note?.status]);
 
@@ -141,9 +163,8 @@ export function Digitise({ onReady, onImported, pushed }: Props) {
   const open = note && (note.status === "needs_review" || note.status === "approved");
 
   return (
-    <div className="space-y-3 rounded-xl border border-line p-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="label">Scan an order note</div>
+    <div className="space-y-3">
+      <div className="flex items-center justify-end gap-2">
         <button className="rounded-full border border-line bg-surface px-3 py-1 text-xs font-semibold hover:border-accent hover:text-accent disabled:opacity-50"
           disabled={!!busy || !!working} onClick={() => input.current?.click()}>
           {note ? "Scan another" : "Take photo / upload"}
@@ -155,7 +176,7 @@ export function Digitise({ onReady, onImported, pushed }: Props) {
       {busy && <p className="text-sm text-muted">{busy}</p>}
       {working && <p className="text-sm text-muted">Reading the note with Sarvam Document AI…</p>}
       {error && <p className="text-sm text-crit" role="alert">{error}</p>}
-      {message && <p className="text-sm text-ok">{message}</p>}
+      {message && note?.status !== "imported" && <p className="text-sm text-ok">{message}</p>}
 
       {note && !working && note.status !== "failed" && (
         <>
@@ -167,7 +188,7 @@ export function Digitise({ onReady, onImported, pushed }: Props) {
           {note.duplicate_of && note.status !== "imported" && (
             <p className="rounded-lg bg-warn-soft px-2 py-1.5 text-xs text-warn">Looks like a duplicate of order {note.duplicate_of}.</p>
           )}
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3">
             <div className="relative overflow-hidden rounded-lg border border-line bg-surface-2">
               {note.mime.startsWith("image/")
                 ? <img src={`/api/documents/${note.id}/file`} alt="The scanned note" className="block w-full" />
@@ -212,8 +233,8 @@ export function Digitise({ onReady, onImported, pushed }: Props) {
               </div>
             </div>
           )}
-          {note.status === "rejected" && <p className="text-xs text-muted">Rejected: this note will not be added.</p>}
-          {note.status === "imported" && !message && <p className="text-sm text-ok">Added as order {note.order_id}.</p>}
+          {note.status === "rejected" && <p className="text-sm text-muted">Rejected: this note will not be added. Closing…</p>}
+          {note.status === "imported" && <p className="text-sm font-semibold text-ok">✓ Added as order {note.order_id}. Closing…</p>}
         </>
       )}
       {note?.status === "failed" && <p className="text-sm text-crit">{note.error ?? "The note could not be read."} Nothing was added.</p>}

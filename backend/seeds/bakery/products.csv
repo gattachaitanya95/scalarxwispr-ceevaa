@@ -1,0 +1,15 @@
+id,name,unit,price,active
+cupcake,Vanilla Cupcake,piece,80,1
+choco_cupcake,Chocolate Cupcake,piece,90,1
+cake_1kg,Chocolate Cake (1 kg),piece,900,1
+vanilla_cake,Vanilla Sponge Cake (1 kg),piece,750,1
+red_velvet,Red Velvet Cake (1 kg),piece,1100,1
+cookie,Butter Cookie,piece,15,1
+choco_chip,Choco Chip Cookie,piece,20,1
+osmania,Osmania Biscuit Pack,piece,120,1
+brownie,Walnut Brownie,piece,60,1
+croissant,Butter Croissant,piece,70,1
+muffin,Blueberry Muffin,piece,65,1
+banana_bread,Banana Bread Loaf,piece,250,1
+bread,White Bread Loaf,piece,45,1
+veg_puff,Veg Puff,piece,30,1

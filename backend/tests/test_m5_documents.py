@@ -76,7 +76,7 @@ def test_note_is_read_back_and_becomes_the_order_only_after_yes(svc, tmp_path, m
                          "fulfilment_date": "2026-12-09", "fulfilment_time": "09:00", "unit_price": 80, "notes": None}
     assert "status" in calls[1] and calls.count(calls[1]) == 2  # a 429 on status is retried
     facts = execute(svc, "get_scanned_note", {}).summary
-    assert facts.startswith(f"Scanned note {doc.id}, customer Sunrise School, order 100 cupcakes, due tomorrow at 09:00.")
+    assert facts.startswith(f"Scanned note {doc.id}, customer Sunrise School, order 100 cupcakes, due 9:00 AM tomorrow.")
     proposal = execute(svc, "propose_order_from_note", {})
     assert cupcakes_booked_tomorrow(svc) == 24  # nothing recorded before the yes
     done = yes(svc, proposal)

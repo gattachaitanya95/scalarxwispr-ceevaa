@@ -329,3 +329,21 @@ def test_24_hour_times_are_taken_as_written(svc):
     po, now = svc.repo.get_purchase("PO-501"), svc.clock.now()
     assert resolve_deadline("07:00", po, now).hour == 7 and resolve_deadline("7:30", po, now).hour == 7
     assert resolve_deadline("6", po, now).hour == 18  # a bare "six" in a shop is still evening
+
+
+# ---- Seen live: after the deadline, "nothing needs ordering" because the late delivery still counted --------
+def test_a_late_unreceived_delivery_is_not_counted_as_cover_for_a_backup(story):
+    svc = story
+    svc.clock.advance(610)  # 18:10, Lakshmi Dairy's 1 kg (due 18:00) not received
+    result = run(svc, "recommend_purchase", ingredient_id="butter")
+    plan = result.data["plan"]
+    assert (plan["outstanding"], plan["overdue"], plan["residual"]) == (0, 1000, 1280)
+    assert plan["chosen"]["quantity"] == 1500 and plan["overdue_ids"] == ["PO-501"]
+    assert "Not counted: Lakshmi Dairy's 1 kg butter delivery due 6:00 PM today" in result.summary
+    risk = run(svc, "assess_fulfilment_risk").summary
+    assert "is past its due time and not received" in risk and "call recommend_purchase for butter" in risk
+
+
+def test_before_the_deadline_the_backup_still_counts_the_expected_delivery(story):
+    plan = run(story, "recommend_purchase", ingredient_id="butter").data["plan"]
+    assert (plan["outstanding"], plan["overdue"], plan["residual"]) == (1000, 0, 280)

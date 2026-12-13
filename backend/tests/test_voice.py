@@ -110,7 +110,7 @@ def test_tool_call_executes_server_side_and_answers_model(relay):
     run(relay.handle(tool_msg("get_inventory", {"item_id": "butter"})))
     resp = relay.session.tool_responses[0]
     assert resp.id == "c1" and resp.name == "get_inventory"
-    assert resp.response["result"]["ok"] is True and "2.4 kg" in resp.response["result"]["summary"]
+    assert resp.response["result"]["ok"] is True and "2 kilo 400 grams" in resp.response["result"]["summary"]  # said as a shop says it
     statuses = [(e["name"], e["status"]) for e in relay.events if e["type"] == "tool"]
     assert statuses == [("get_inventory", "started"), ("get_inventory", "completed")]
     assert relay.changes == []  # read-only tool: no state refresh
@@ -193,7 +193,7 @@ def test_tool_turn_and_spoken_reply_stay_one_caption_turn(relay, svc):
     assert [e["type"] for e in relay.events].count("turn.complete") == 1
     logged = svc.conversations.messages(relay.conversation.id)
     assert [(m["speaker"], m["text"]) for m in logged] == [("owner", "Aaj ka update batao"),
-                                                          ("assistant", "Aaj three orders hain.")]
+                                                          ("assistant", "Aaj 3 orders hain.")]  # saved with digits
 
 
 def test_tomorrow_briefing_names_customers_and_totals(svc):
@@ -227,7 +227,7 @@ def test_owner_devanagari_caption_is_romanized_off_the_voice_path(svc):
     conv = run(scenario())
     owner_finals = [e["text"] for e in events if e["type"] == "transcript" and e["role"] == "owner" and e["final"]]
     assert owner_finals == ["आज का अपडेट बताओ।", "Aaj ka update batao."]  # caption replaced a moment later
-    assert [m["text"] for m in svc.conversations.messages(conv.id)] == ["Aaj ka update batao.", "Aaj three orders hain."]
+    assert [m["text"] for m in svc.conversations.messages(conv.id)] == ["Aaj ka update batao.", "Aaj 3 orders hain."]
     assert svc.conversations.get(conv.id).title == "Aaj ka update batao."
 
 
@@ -271,9 +271,9 @@ def test_ceevaa_telugu_reply_caption_is_romanized_too(svc):
 
     conv = run(scenario())
     finals = {(e["role"], e["text"]) for e in events if e["type"] == "transcript" and e["final"]}
-    assert ("assistant", "Two point four kilo undi.") in finals
+    assert ("assistant", "2.4 kilo undi.") in finals
     messages = svc.conversations.messages(conv.id)
-    assert [m["text"] for m in messages] == ["Butter entha undi?", "Two point four kilo undi."]
+    assert [m["text"] for m in messages] == ["Butter entha undi?", "2.4 kilo undi."]  # digits on screen
     assert svc.conversations.get(conv.id).title == "Butter entha undi?"
 
 
@@ -282,7 +282,7 @@ def test_prompt_mirrors_any_language_but_still_guards_against_echo(svc):
     prompt = build_system_prompt(svc)
     assert "ONLY Hindi" not in prompt
     assert "any language" in prompt and "language the owner last spoke" in prompt
-    assert "Quantities and counts: in English words" in prompt
+    assert "either in English words or in\n  the owner's language" in prompt and "Never mix the two inside one number" in prompt
     assert "do NOT call tools" in prompt  # echo / noise guard is kept
     assert '"confirm karein?". Do NOT' not in prompt  # field bug: Hindi confirm in a Telugu reply
     assert "cheyyagalam" in prompt and "owner's language" in prompt  # one word table, not Hinglish examples
@@ -313,8 +313,8 @@ def test_cancel_resolves_as_cancelled(relay):
 def test_prompt_rules_for_risk_numbers_and_english_numbers(svc):
     from app.voice.prompt import build_system_prompt
     prompt = build_system_prompt(svc)
-    assert "Quantities and counts: in English words" in prompt and "chaalees" in prompt
-    assert "Clock times are the one exception" in prompt and "padi gantalaki" in prompt  # named as forbidden
+    assert "Never mix the two inside one number" in prompt and "keep every digit of a decimal" in prompt
+    assert "Clock times: say the WHOLE time in the reply's language" in prompt and "padi gantalaki" in prompt  # named as forbidden
     assert "SAY FIRST: always say all of it" in prompt and "NEXT STEP" in prompt
     assert "Every number you say comes from a tool result" in prompt
     assert "EARLIER IN THIS CONVERSATION" not in prompt  # a fresh session has no history
@@ -410,3 +410,45 @@ def test_owner_caption_in_a_foreign_script_is_reread_with_context(svc):
     conv = run(scenario())
     assert ("好。", True, "Ninety eggs used hua hai. Confirm karein?") in calls  # the question, not the answer
     assert [m["text"] for m in svc.conversations.messages(conv.id)][2] == "Haan."
+
+
+def test_scanned_note_and_alert_announcements_carry_the_owners_language_and_clock_words(relay):
+    # Seen live: the note announcement had no guides, so a Telugu owner heard Hindi words and a guessed "nine".
+    relay.owner_lang = "te"
+    run(relay.inject_document("DOC-1", "Scanned note DOC-1, customer Sunrise School, order 100 cupcakes, due 9:00 AM tomorrow."))
+    text = relay.session.client_content[-1][0]
+    assert text.startswith("[SCANNED NOTE] [Reply language: Telugu.")
+    # Written in place, not as a note at the end: the native time and the amount in English words.
+    assert "due repu udayam tommidi gantalaki" in text and "order one hundred cupcakes" in text and "9:00 AM" not in text
+    run(relay.inject_alert({"id": 7, "data": {"message_en": "The 1 kg butter delivery (due 6:00 PM today) is still unconfirmed."}}))
+    assert relay.session.client_content[-1][0].startswith("[SYSTEM ALERT] [Reply language: Telugu.")
+
+
+def test_announcements_name_no_language_when_none_was_detected(relay):
+    relay.owner_lang = None  # English, or a language without a script we recognise: the prompt's own rule decides
+    run(relay.inject_document("DOC-2", "Scanned note DOC-2, due 9:00 AM tomorrow."))
+    text = relay.session.client_content[-1][0]
+    assert "Reply language" not in text and text.startswith("[SCANNED NOTE] Scanned note DOC-2")
+
+
+def test_two_changes_confirmed_in_one_turn_mark_the_last_result_as_the_final_state(relay):
+    # Seen live: cancel + add confirmed together; the model said "all fine" from the first result, then
+    # "watch Lakshmi" from the second, which contradicted it.
+    run(relay.handle(tool_msg("propose_order_cancellation", {"order_id": "SO-GRE-001"}, "p1")))
+    run(relay.handle(tool_msg("propose_sales_order", {"customer": "Sunrise School", "product_id": "cupcake",
+                                                      "quantity": 100, "fulfilment_date": "tomorrow"}, "p2")))
+    a, b = (r.response["result"]["pending_action_id"] for r in relay.session.tool_responses[-2:])
+    owner_answers(relay)  # the read-back ends the turn; "haan" comes next
+    run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": a}, "c1")))
+    run(relay.handle(tool_msg("confirm_pending_action", {"pending_action_id": b}, "c2")))
+    first, second = (r.response["result"]["summary"] for r in relay.session.tool_responses[-2:])
+    assert not first.startswith("FINAL STATE") and second.startswith("FINAL STATE after every change confirmed this turn")
+
+
+def test_an_indian_language_owner_gets_amounts_written_as_english_words_but_why_keeps_digits(relay):
+    # Seen live: with digits plus a note asking for English words, a Hindi voice still said "chhah sau bayasi".
+    relay.owner_lang = "hi"
+    run(relay.handle(tool_msg("get_inventory", {"item_id": "butter"})))
+    said = relay.session.tool_responses[-1].response["result"]["summary"]
+    assert "two kilo four hundred grams" in said and "2.4 kg" not in said  # how a shop says 2.4 kg
+    assert relay.evidence[-1]["facts"].count("2.4 kg") >= 1  # the Why? panel shows the engine's own digits

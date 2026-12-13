@@ -25,8 +25,9 @@ from ..agent.tools import REGISTRY, ToolResult, execute
 from ..config import settings
 from ..storage.actions import current_conversation, current_turn
 from ..storage.state import Conversation
-from ..agent.time_words import language_guide, number_guide, owner_language, time_guide
+from ..agent.time_words import language_guide, owner_language, spoken_form
 from .romanize import needs_romanizing
+from ..agent.number_words import words_to_digits as shown  # captions show digits; the voice still says words
 
 if TYPE_CHECKING:
     from ..deps import Services
@@ -59,6 +60,7 @@ class LiveRelay:
         self.owner_lang: str | None = None  # from the script of the owner's speech (te / hi / ta)
         self.evidence: list[dict[str, Any]] = []  # tool calls behind the reply being built ("Why this number?")
         self.owner_text = ""
+        self.turn_confirms = 0  # changes confirmed in this turn: only the last one's picture is current
         self.assistant_text = ""
         self.previous_assistant = ""  # Ceevaa's last finished line: context for a misheard owner caption
         self.typed_text: str | None = None
@@ -87,20 +89,28 @@ class LiveRelay:
             turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True
         )
 
+    def guided(self, facts: str) -> str:
+        """Facts the model will retell, with the same guides as a tool result: the reply language first (the one
+        the owner last spoke, whatever it is), then clock times and numbers worded by the engine."""
+        lead = language_guide(self.owner_lang).strip()
+        # Amounts and times are written out in the text itself (a note at the end asking for that was ignored).
+        return ((lead + " ") if lead else "") + spoken_form(facts, self.owner_lang)
+
     async def inject_alert(self, alert: dict[str, Any]) -> None:
         # The same alert can arrive from the event hub and from the browser: speak it once.
         if alert.get("id") in self.spoken_alerts or alert.get("data", {}).get("told_in_reply"):
             return  # spoken already, or the reply that made the change already said it
         self.spoken_alerts.add(alert.get("id"))
         facts = alert.get("data", {}).get("message_en") or alert.get("message", "")
-        await self.send_text(f"[SYSTEM ALERT] {facts} Tell the owner now, briefly, in the language they were last using.", system=True)
+        await self.send_text(f"[SYSTEM ALERT] {self.guided(facts)} Tell the owner now, briefly, in the language they "
+                             "were last using.", system=True)
 
     async def inject_document(self, doc_id: str, facts: str) -> None:
         """A scanned note finished extracting: Ceevaa reads it back and asks for the yes, by voice."""
         if doc_id in self.spoken_alerts:
             return
         self.spoken_alerts.add(doc_id)
-        await self.send_text(f"[SCANNED NOTE] {facts} Read the order back to the owner briefly, in the language they "
+        await self.send_text(f"[SCANNED NOTE] {self.guided(facts)} Read the order back to the owner briefly, in the language they "
                              "were last using; ask about anything marked CHECK; then call propose_order_from_note.",
                              system=True)
 
@@ -116,7 +126,7 @@ class LiveRelay:
         it = getattr(sc, "input_transcription", None)
         if it is not None and getattr(it, "text", None):
             self.owner_text += it.text
-            await self.send_json({"type": "transcript", "role": "owner", "text": self.owner_text.strip(),
+            await self.send_json({"type": "transcript", "role": "owner", "text": shown(self.owner_text.strip()),
                                   "final": False, "turn": self.turn})
         model_turn = getattr(sc, "model_turn", None)
         if model_turn is not None:
@@ -129,7 +139,7 @@ class LiveRelay:
         ot = getattr(sc, "output_transcription", None)
         if ot is not None and getattr(ot, "text", None):
             self.assistant_text += ot.text
-            await self.send_json({"type": "transcript", "role": "assistant", "text": self.assistant_text.strip(),
+            await self.send_json({"type": "transcript", "role": "assistant", "text": shown(self.assistant_text.strip()),
                                   "final": False, "turn": self.turn})
         if getattr(sc, "turn_complete", False):
             if self.awaiting_reply and not self.assistant_text.strip():
@@ -165,10 +175,15 @@ class LiveRelay:
             # The engine, not the model, words clock times in the owner's language.
             # The reply language is stated first: the guides' English numbers must not pull the reply into English.
             self.owner_lang = owner_language(self.owner_text or self.typed_text or "", self.owner_lang)
+            summary = result.summary
+            if fc.name == "confirm_pending_action" and result.ok:
+                if self.turn_confirms:  # an earlier change this turn described a state that no longer exists
+                    summary = ("FINAL STATE after every change confirmed this turn: the earlier results this turn "
+                               "are out of date. Say each change once, then only the SAY FIRST below. " + summary)
+                self.turn_confirms += 1
             payload: dict[str, Any] = {"ok": result.ok,
-                                       "summary": result.summary + language_guide(self.owner_lang)
-                                       + time_guide(result.summary, self.owner_lang)
-                                       + number_guide(result.summary, self.owner_lang)}
+                                       # The language line leads: at the end of a long result it was missed.
+                                       "summary": self.guided(summary)}
             # Only propose_* creates a proposal; confirm/cancel results also carry the id but RESOLVE it.
             if fc.name.startswith("propose_") and "pending_action_id" in result.data:
                 payload["pending_action_id"] = result.data["pending_action_id"]
@@ -197,19 +212,19 @@ class LiveRelay:
         assistant = self.assistant_text.strip()
         owner_message_id = assistant_message_id = None
         if owner and not self.system_turn:
-            owner_message_id = self.svc.messages.add(self.conversation.id, "owner", owner, "voice", now)
+            owner_message_id = self.svc.messages.add(self.conversation.id, "owner", shown(owner), "voice", now)
             self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn(), first_text=owner)
         if assistant:
             # Language is whatever the owner spoke (mirrored), so it is not labelled here.
             evidence, self.evidence = self.evidence, []
             assistant_message_id = self.svc.messages.add(
-                self.conversation.id, "assistant", assistant, "voice", now,
+                self.conversation.id, "assistant", shown(assistant), "voice", now,
                 source_refs=sorted({ref for e in evidence for ref in e["sources"]}), evidence=evidence)
             self.svc.conversations.touch(self.conversation.id, self.svc.clock.now_fn())
         if owner and not self.system_turn:
-            await self.send_json({"type": "transcript", "role": "owner", "text": owner, "final": True, "turn": self.turn})
+            await self.send_json({"type": "transcript", "role": "owner", "text": shown(owner), "final": True, "turn": self.turn})
         if assistant:
-            await self.send_json({"type": "transcript", "role": "assistant", "text": assistant, "final": True,
+            await self.send_json({"type": "transcript", "role": "assistant", "text": shown(assistant), "final": True,
                                   "turn": self.turn, "evidence": evidence, "message_id": assistant_message_id})
         await self.send_json({"type": "turn.complete", "turn": self.turn})
         if self.romanize is not None:
@@ -231,6 +246,7 @@ class LiveRelay:
             await self.svc.hub.publish({"type": "conversations.changed", "id": self.conversation.id})
         self.turn += 1
         self.owner_text = self.assistant_text = ""
+        self.turn_confirms = 0
         self.typed_text = None
         self.system_turn = False
         self.awaiting_reply = False
@@ -243,7 +259,8 @@ class LiveRelay:
             roman = await self.romanize(text, True, context)  # type: ignore[misc]
         else:
             roman = await self.romanize(text, True)  # type: ignore[misc]
-        if roman == text:
+        roman = shown(roman)
+        if roman == shown(text):
             return
         self.svc.messages.update_text(message_id, roman)
         if role == "owner":

@@ -27,7 +27,7 @@ export function Drawer({ open, side, title, label, onClose, header, children }: 
       <div className="fixed inset-0 z-30 bg-ink/30 lg:hidden" onClick={onClose} aria-hidden="true" />
       <aside
         className={`fixed inset-y-0 ${edge} z-40 flex w-full max-w-sm flex-col border-line bg-bg animate-rise lg:sticky lg:top-0 lg:z-auto lg:h-screen ${
-          side === "right" ? "lg:w-[380px]" : "lg:w-[300px]"
+          side === "right" ? "lg:w-[460px]" : "lg:w-[300px]"
         } lg:max-w-none lg:shrink-0`}
         aria-label={label}
       >

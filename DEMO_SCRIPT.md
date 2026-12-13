@@ -31,7 +31,7 @@ If short on time, skip the invoice (1:55) and the City Dairy receipt.
 
 ## 2:35–3:00 · How it's built (show, don't tell)
 
-Tap **Why this number?** under the last reply.
+Tap **Why?** under the last reply.
 
 > "Gemini Live handles the conversation in any language — but it never does arithmetic. Every number comes from
 > a fulfilment engine over her real orders, stock, recipes and suppliers; you can see the calculation and the

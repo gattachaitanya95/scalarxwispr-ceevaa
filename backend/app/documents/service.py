@@ -189,18 +189,41 @@ def parse_time(value: Any) -> str | None:
     return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
 
 
-def _product_id(svc: "Services", value: Any) -> str | None:
+def _candidates(svc: "Services", value: Any) -> list[Any]:
+    """Products a note's wording can mean. An exact id, alias or full name is one product; a bare word
+    ("cupcakes") is every product whose name has it, so two kinds of cupcake are never guessed between."""
     if not value:
-        return None
+        return []
     text = str(value).strip().lower()
+    plain = lambda name: re.sub(r"\s*\(.*?\)", "", name).strip().lower()  # noqa: E731
+    products = svc.repo.list_products()
+    exact = svc.repo.get_product(text)  # an id, as the voice model passes after the owner picked one
+    if exact:
+        return [exact]
     for key in (text, text.rstrip("s"), re.sub(r"[^a-z ]", "", text).strip()):
-        product = svc.repo.get_product(key) or svc.repo.get_product(svc.repo.resolve_alias("product", key) or "")
-        if product:
-            return product.id
-    for product in svc.repo.list_products():  # "vanilla cupcakes" -> cupcake
-        if product.id.split("_")[0] in text or product.name.lower() in text:
-            return product.id
-    return None
+        alias = svc.repo.resolve_alias("product", key)
+        named = [p for p in products if plain(p.name) in (key, key.rstrip("s")) or p.id == alias]
+        if named:
+            return named[:1]
+    word = re.sub(r"[^a-z ]", "", text).strip().rstrip("s")
+    found = [p for p in products if word and (word in plain(p.name) or p.id.split("_")[0] == word)]
+    if not found:  # "vanilla cupcakes" -> a product whose id or name appears in the text
+        found = [p for p in products if p.id.split("_")[0] in text or plain(p.name) in text]
+    return found
+
+
+def offered_products(svc: "Services", doc: Any) -> list[Any]:
+    """The products the note's own wording can mean, while that field is still unreviewed ("cupcakes" ->
+    chocolate or vanilla cupcake). Empty once the owner has settled it, or when the wording names none."""
+    field = doc.fields.get("product_description")
+    if field is None or field.reviewed or not field.value:
+        return []
+    return _candidates(svc, field.value)
+
+
+def _product_id(svc: "Services", value: Any) -> str | None:
+    found = _candidates(svc, value)
+    return found[0].id if len(found) == 1 else None
 
 
 def _day(svc: "Services", value: Any) -> date | None:
@@ -235,7 +258,11 @@ def to_order(svc: "Services", fields: dict[str, Field]) -> tuple[dict[str, Any],
         if f.value not in (None, "") and not f.reviewed and f.confidence is not None and f.confidence < LOW_CONFIDENCE:
             issues.append({"field": name, "reason": f"low confidence ({f.confidence:.0%})"})
     if value.get("product_description") and product_id is None:
-        issues.append({"field": "product_description", "reason": "not a product we make"})
+        options = _candidates(svc, value.get("product_description"))
+        reason = ("which one: " + " or ".join(
+            f"{re.sub(r'\s*\(.*?\)', '', o.name).lower()}" + (f" (₹{o.price:g})" if o.price is not None else "")
+            for o in options) + "?") if len(options) > 1 else "not a product we make"
+        issues.append({"field": "product_description", "reason": reason})
     if value.get("quantity") not in (None, "") and (quantity is None or quantity <= 0):
         issues.append({"field": "quantity", "reason": "not a number"})
     if value.get("fulfilment_day") and day is None:
@@ -322,7 +349,7 @@ def mark_imported(svc: "Services", doc_id: str, order_id: str) -> None:
 
 def facts(svc: "Services", doc: Document) -> str:
     """What the voice reads back: the note as an order, and anything the owner must check. English facts."""
-    from ..agent.format import counted, day_name
+    from ..agent.format import counted, day_name, due_phrase
 
     o = doc.order
     parts = [f"Scanned note {doc.id}" + (" (SAMPLE extraction: Sarvam unavailable; say so)" if doc.sample else "")]
@@ -331,8 +358,7 @@ def facts(svc: "Services", doc: Document) -> str:
     if o.get("product_id") and o.get("quantity"):
         parts.append(f"order {counted(svc.repo, o['product_id'], int(o['quantity']))}")
     if o.get("fulfilment_date"):
-        parts.append(f"due {day_name(date.fromisoformat(o['fulfilment_date']), svc.clock.today())}"
-                     + (f" at {o['fulfilment_time']}" if o.get("fulfilment_time") else ""))
+        parts.append(f"due {due_phrase(date.fromisoformat(o['fulfilment_date']), o.get('fulfilment_time'), svc.clock.today())}")
     text = ", ".join(parts) + "."
     if doc.issues:
         text += " CHECK with the owner: " + "; ".join(

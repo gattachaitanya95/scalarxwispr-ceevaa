@@ -1,0 +1,15 @@
+id,sales_order_id,customer_id,customer_name,invoice_date,status,subtotal,tax_note
+INV-0001,SO-ORB-106,CUS-ORBIT,Orbit Analytics Office,2026-11-27,draft,2340,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0002,SO-BRE-107,CUS-BREW,Brew & Bean Café,2026-11-28,draft,2310,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0003,SO-SNE-102,CUS-SNEHA,Sneha's Birthday,2026-11-29,void,1100,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0004,SO-KON-105,CUS-KONDAPUR,Kondapur Chai Corner,2026-11-30,draft,765,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0005,SO-KON-106,CUS-KONDAPUR,Kondapur Chai Corner,2026-12-02,draft,2450,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0006,SO-KON-107,CUS-KONDAPUR,Kondapur Chai Corner,2026-12-03,draft,3925,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0007,SO-BRE-108,CUS-BREW,Brew & Bean Café,2026-12-03,draft,2620,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0008,SO-HIT-106,CUS-HITECH,Hitech City Office,2026-12-04,draft,5990,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0009,SO-HOT-107,CUS-GREENLEAF,Hotel Green Leaf,2026-12-05,draft,1975,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0010,SO-KAL-104,CUS-KALYAN,Kalyan Function Hall,2026-12-05,draft,2700,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0011,SO-BRE-109,CUS-BREW,Brew & Bean Café,2026-12-05,draft,2460,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0012,SO-BRE-110,CUS-BREW,Brew & Bean Café,2026-12-06,draft,3020,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0013,SO-HOT-108,CUS-GREENLEAF,Hotel Green Leaf,2026-12-07,draft,1350,Draft · tax not configured; no GST added. Not a tax invoice.
+INV-0014,SO-KON-108,CUS-KONDAPUR,Kondapur Chai Corner,2026-12-07,draft,1650,Draft · tax not configured; no GST added. Not a tax invoice.

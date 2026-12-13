@@ -18,10 +18,15 @@ log = logging.getLogger("ceevaa.voice")
 INDIC = re.compile(r"[ऀ-෿]")
 INSTRUCTION = (
     "Transliterate the text into Roman script exactly as an Indian would type that language in a "
-    "WhatsApp chat (Hinglish, Telugu-English, Tamil-English ...). Keep English words in English spelling, "
-    "keep numbers as digits. An English word written in another script (e.g. ショート) is written as the "
-    "English word (short). Do not translate, do not add anything. Output only the text."
+    "WhatsApp chat (Hinglish, Telugu-English, Tamil-English ...). Keep English words in English spelling. "
+    "Write EVERY number as digits, whatever language it is spoken in, including decimals spoken digit by "
+    "digit (for example इक्यानवे -> 91, सात सौ अट्ठाइस -> 728, एक पॉइंट छह दो पांच -> 1.625). An English word "
+    "written in another script (e.g. ショート) is written as the English word (short). Do not translate, do "
+    "not add anything. Output only the text."
 )
+# A shop's own names, so a misheard one is written as the name ("कपड़े" in a cupcake sentence -> cupcake).
+GLOSSARY = (" This is a shop's conversation. Its product and item names are: {names}. A word that sounds like "
+            "one of these names in that sentence is that name: write the name.")
 # The owner speaks Indian languages or English, so an owner caption in another script (field bug: "haan"
 # transcribed as Chinese "好") is a mishearing. Rewrite it as what was most likely said, using Ceevaa's
 # previous line as context. Captions are cosmetic: Gemini already understood the audio.
@@ -44,11 +49,12 @@ def needs_romanizing(text: str, any_script: bool = False) -> bool:
 
 
 class Romanizer:
-    def __init__(self, api_key: str, model: str):
+    def __init__(self, api_key: str, model: str, names: list[str] | None = None):
         from google import genai  # lazy: keyless mode never loads the SDK
 
         self.client = genai.Client(api_key=api_key)
         self.model = model
+        self.names = names or []
 
     async def __call__(self, text: str, any_script: bool = False, context: str | None = None) -> str:
         """context: Ceevaa's previous line, given for owner captions; it enables the misheard-script path."""
@@ -56,7 +62,7 @@ class Romanizer:
             return text
         from google.genai import types
 
-        instruction, contents = INSTRUCTION, text
+        instruction, contents = INSTRUCTION + (GLOSSARY.format(names=", ".join(self.names)) if self.names else ""), text
         if context is not None and not INDIC.search(text):
             instruction, contents = MISHEARD, f"Assistant said: {context}\nOwner (wrong script): {text}"
 

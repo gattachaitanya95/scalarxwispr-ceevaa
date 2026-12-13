@@ -35,6 +35,7 @@ export interface Order {
 
 export interface Purchase {
   id: string;
+  line_no?: number; // one row per purchase-order line
   supplier_name: string;
   ingredient_id: string;
   ordered_g: number; // in the item's base unit
@@ -98,7 +99,7 @@ export interface StoredMessage {
   evidence?: Evidence[];
 }
 
-/** One tool call behind a reply: the engine's facts and the data they came from ("Why this number?"). */
+/** One tool call behind a reply: the engine's facts and the data they came from ("Why?"). */
 export interface Evidence {
   tool: string;
   args: Record<string, unknown>;
@@ -127,7 +128,8 @@ export interface DemoState {
   commitments: Commitment[];
   risks?: { item: string; short: string; target_date: string }[];
   /** The fulfilment engine's own risk sentence for today/tomorrow ("" when nothing is short). */
-  risk?: { level: "ok" | "typical_short" | "booked_short" | "urgent"; text: string };
+  risk?: { level: "ok" | "typical_short" | "booked_short" | "urgent"; text: string; points?: string[]; fixes?: string[];
+    ok_text?: string; short_items?: string[] };
   invoices?: { id: string; customer_name: string; sales_order_id: string; subtotal: string; status: string }[];
   alerts: Alert[];
   unread_alerts: number;

@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+
+os.environ.setdefault("DEMO_DATASET", "story")  # the expectations are the finale-story numbers
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor

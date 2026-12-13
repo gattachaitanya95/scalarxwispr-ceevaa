@@ -31,3 +31,26 @@ describe("alert cards", () => {
     expect(alertText(delivery)).toContain("still unconfirmed");
   });
 });
+
+
+
+import { calcBlocks, splitFacts } from "./Evidence";
+
+describe("why panel", () => {
+  it("lays out the engine's calculation one item at a time", () => {
+    const facts = "SAY FIRST: Butter short. HOW (only when asked to explain a number; use these figures, never work one out): "
+      + "Each product counts its booked orders or a typical day, whichever is larger. Walnuts is short 818 g. Needed 1.5 kg: "
+      + "walnut brownies 150 × 10 g = 1.5 kg; on hand 682 g. DETAILS (only if asked): more";
+    const how = splitFacts(facts).find((p) => p.label === "HOW")!;
+    const { rule, items } = calcBlocks(how.text);
+    expect(rule).toMatch(/^Each product counts/);
+    expect(items).toEqual([{ name: "Walnuts", total: "short 818 g", lines: ["needed 1.5 kg", "walnut brownies 150 × 10 g = 1.5 kg", "on hand 682 g"] }]);
+  });
+
+  it("keeps the 'how many can be made' working together under its product", () => {
+    const { items } = calcBlocks("Walnut brownies: only 68 of 200 can be made. Each one needs 25 g butter and 10 g walnuts. "
+      + "The limit is walnuts: 682 g on hand ÷ 10 g each = 68. Each product counts its booked orders or a typical day, whichever is larger.");
+    expect(items).toEqual([{ name: "Walnut brownies", total: "only 68 of 200 can be made",
+      lines: ["Each one needs 25 g butter and 10 g walnuts", "The limit is walnuts: 682 g on hand ÷ 10 g each = 68"] }]);
+  });
+});

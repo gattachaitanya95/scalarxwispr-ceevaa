@@ -279,3 +279,46 @@ async def create_monitor(body: MonitorRequest, svc: Services = Depends(get_servi
     result = ok_or_422(execute(svc, "create_monitoring_commitment", body.model_dump()))
     alerts = await after_change(svc, "commitment")
     return result.model_dump() | {"alerts": alerts}
+
+
+@router.get("/records")
+def records(svc: Services = Depends(get_services)) -> dict[str, Any]:
+    """Everything the owner can look up, for the sidebar's Records tab. Read-only; numbers are the stored ones
+    (amounts in the item's own unit come formatted by the engine), nothing is computed here beyond counts."""
+    from ..agent.format import qty
+    from ..agent.tools import item_amount
+
+    repo = svc.repo
+    orders = sorted(repo.list_sales_orders(), key=lambda o: (o.fulfilment_date, o.fulfilment_time or ""), reverse=True)
+    products = {p.id: p.name for p in repo.list_products()}
+    by_customer: dict[str, list] = {}
+    for o in orders:
+        by_customer.setdefault(o.customer_name.casefold(), []).append(o)
+    customers = []
+    for c in repo.list_customers():
+        mine = [o for o in by_customer.get(c.name.casefold(), []) if o.status != "cancelled"]
+        customers.append({"id": c.id, "name": c.name, "phone": c.phone, "contact": c.preferred_contact,
+                          "orders": len(mine),
+                          "next": next((o.fulfilment_date.isoformat() for o in reversed(mine)
+                                        if o.status in ("confirmed", "ready")
+                                        and o.fulfilment_date >= svc.clock.today()), None)})
+    customers.sort(key=lambda c: (-c["orders"], c["name"]))
+    return {
+        "orders": [{"id": o.id, "customer": o.customer_name, "date": o.fulfilment_date.isoformat(),
+                    "time": o.fulfilment_time, "status": o.status, "channel": o.channel,
+                    "items": [{"product": products.get(l.product_id, l.product_id), "quantity": l.quantity,
+                               "total": None if l.total is None else str(l.total)} for l in o.lines]}
+                   for o in orders],
+        "customers": customers,
+        "invoices": [i.model_dump(mode="json") for i in repo.list_invoices()],
+        "purchase_orders": [{"id": po.id, "supplier": po.supplier_name, "expected_at": po.expected_at.isoformat(),
+                             "status": po.status, "total": None if po.total is None else str(po.total),
+                             "lines": [{"item": l.item_id, "ordered": qty(repo, l.item_id, l.ordered_qty),
+                                        "what": item_amount(repo, l.item_id, l.ordered_qty),
+                                        "received": qty(repo, l.item_id, l.received_qty),
+                                        "outstanding": qty(repo, l.item_id, max(0, l.ordered_qty - l.received_qty))
+                                        if po.status not in ("received", "cancelled") else None}
+                                       for l in po.lines]}
+                            for po in sorted(repo.list_purchase_orders(), key=lambda p: p.expected_at, reverse=True)],
+        "stock": [{"id": i.id, "name": i.name, "on_hand": qty(repo, i.id, i.on_hand)} for i in repo.list_ingredients()],
+    }

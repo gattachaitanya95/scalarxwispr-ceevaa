@@ -101,4 +101,6 @@ def format_quantity(item: InventoryItem | None, amount: int | Decimal, unit: str
     noun = item.name.lower() if item else "pieces"
     if value == 1 and noun.endswith("s"):
         noun = noun[:-1]
+    elif value != 1 and not noun.endswith("s"):  # "30 cake boxes", "328 cupcake liners"
+        noun += "es" if noun.endswith(("x", "ch", "sh")) else "s"
     return f"{value.normalize():f} {noun}"
