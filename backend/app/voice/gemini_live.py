@@ -74,8 +74,9 @@ class LiveRelay:
         self.tool_batch_seconds = tool_batch_seconds
         self.pending_responses: list[Any] = []
         self.flush_task: asyncio.Task | None = None
-        # A reply that repeats the previous one word for word, with nothing new since (no owner words, no tool
-        # call), is a duplicate generation: its audio is dropped and it is not saved.
+        # A reply that repeats the previous one word for word, or speaks up while Ceevaa is still waiting for an
+        # answer to her question, with nothing new from the owner since (words, typed text, an alert or a scanned
+        # note), is unprompted: its audio is dropped and it is not saved.
         self.last_reply = ""
         self.new_since_reply = True
         self.suppressing = False
@@ -139,15 +140,21 @@ class LiveRelay:
         if it is not None and getattr(it, "text", None):
             self.owner_text += it.text
             self.new_since_reply = True
+            if self.suppressing:  # the owner did speak (transcription can lag): let the real answer through
+                self.suppressing = False
             await self.send_json({"type": "transcript", "role": "owner", "text": shown(self.owner_text.strip()),
                                   "final": False, "turn": self.turn})
         # The transcript is checked before the audio of the same message, so a duplicate's audio is dropped too.
         ot = getattr(sc, "output_transcription", None)
         if ot is not None and getattr(ot, "text", None):
             self.assistant_text += ot.text
-            if not self.suppressing and repeats(self.assistant_text, self.last_reply) and not self.new_since_reply:
+            unprompted = (not self.new_since_reply and
+                          (repeats(self.assistant_text, self.last_reply) or asked(self.last_reply)))
+            if not self.suppressing and unprompted:
+                # A word-for-word repeat, or speaking up while still waiting for an answer to her question with
+                # nothing new heard (room noise or her own echo started a phantom turn): drop it.
                 self.suppressing = True
-                log.info("duplicate reply suppressed: %s", self.assistant_text[:120])
+                log.info("unprompted reply suppressed: %s", self.assistant_text[:120])
                 await self.send_json({"type": "interrupted", "turn": self.turn})  # the browser drops what it queued
             if not self.suppressing:
                 await self.send_json({"type": "transcript", "role": "assistant", "text": shown(self.assistant_text.strip()),
@@ -174,7 +181,8 @@ class LiveRelay:
 
         responses = []
         changed = False
-        self.new_since_reply = True
+        # A tool call Gemini makes on its own is not new input: only the owner's words, typed text or a server
+        # announcement license speaking again (seen live: it called a tool, then repeated its question verbatim).
         for fc in getattr(tool_call, "function_calls", None) or []:
             args = dict(fc.args or {})
             await self.send_json({"type": "tool", "name": fc.name, "status": "started", "args": args, "turn": self.turn})
@@ -317,6 +325,11 @@ class LiveRelay:
 
 def _plain(text: str) -> list[str]:
     return re.sub(r"[^\w\s]", " ", text.lower()).split()
+
+
+def asked(previous: str) -> bool:
+    """Ceevaa's last reply ended with a question: she is waiting for the owner's answer."""
+    return previous.rstrip().rstrip('"\'”’').endswith(("?", "？"))
 
 
 def repeats(current: str, previous: str, min_words: int = 4) -> bool:

@@ -283,7 +283,7 @@ def test_prompt_mirrors_any_language_but_still_guards_against_echo(svc):
     assert "ONLY Hindi" not in prompt
     assert "any language" in prompt and "language the owner last spoke" in prompt
     assert "either in English words or in\n  the owner's language" in prompt and "Never mix the two inside one number" in prompt
-    assert "do NOT call tools" in prompt  # echo / noise guard is kept
+    assert "say NOTHING, call no tools" in prompt and "Never repeat your\n  own last question unprompted" in prompt  # echo / noise guard is kept
     assert '"confirm karein?". Do NOT' not in prompt  # field bug: Hindi confirm in a Telugu reply
     assert "cheyyagalam" in prompt and "owner's language" in prompt  # one word table, not Hinglish examples
     assert "Never say \"consume\"" in prompt
@@ -485,3 +485,39 @@ def test_an_identical_repeat_with_nothing_new_is_dropped_but_a_real_answer_is_ke
     run(relay.handle(content(output_transcription=NS(text=said))))
     run(relay.handle(content(turn_complete=True)))
     assert [m["text"] for m in svc.conversations.messages(relay.conversation.id)].count(said) == 2
+
+
+def test_no_unprompted_re_ask_while_waiting_for_the_owners_answer(relay, svc):
+    # Seen live: after "Chocolate ya Vanilla?", room noise started a phantom turn and Ceevaa said "Aap tak meri
+    # awaz nahi pahunchi shayad..." and asked again.
+    question = "Kya aapko Chocolate Cupcake chahiye ya Vanilla Cupcake?"
+    run(relay.handle(content(output_transcription=NS(text=question))))
+    run(relay.handle(content(turn_complete=True)))
+    relay.audio.clear()
+    run(relay.handle(content(output_transcription=NS(text="Aap tak meri awaz nahi pahunchi shayad."),
+                             model_turn=NS(parts=[NS(inline_data=NS(data=b"pcm"))]))))
+    run(relay.handle(content(turn_complete=True)))
+    assert relay.audio == []
+    assert [m["text"] for m in svc.conversations.messages(relay.conversation.id)] == [question]
+    # The owner answers: Ceevaa's reply goes through, even if her first words arrive before his transcript.
+    run(relay.handle(content(output_transcription=NS(text="Theek hai, chocolate cupcakes."))))
+    run(relay.handle(content(input_transcription=NS(text="Chocolate."))))
+    run(relay.handle(content(model_turn=NS(parts=[NS(inline_data=NS(data=b"pcm2"))]))))
+    run(relay.handle(content(turn_complete=True)))
+    assert relay.audio == [b"pcm2"]
+    assert "Theek hai, chocolate cupcakes." in [m["text"] for m in svc.conversations.messages(relay.conversation.id)]
+
+
+def test_a_tool_call_ceevaa_makes_on_her_own_does_not_license_repeating_her_question(relay, svc):
+    # Seen live: "Chocolate ya vanilla?" -> Gemini called propose_order_from_note by itself (no owner answer)
+    # -> said the same question again, word for word.
+    question = "Par ye clear nahi hai ki aapko chocolate cupcakes chahiye ya vanilla cupcakes. Aap bataiye main kaunsa add karun?"
+    run(relay.handle(content(output_transcription=NS(text=question))))
+    run(relay.handle(content(turn_complete=True)))
+    run(relay.handle(tool_msg("get_inventory", {"item_id": "butter"})))  # her own call, no owner words
+    relay.audio.clear()
+    run(relay.handle(content(output_transcription=NS(text=question),
+                             model_turn=NS(parts=[NS(inline_data=NS(data=b"pcm"))]))))
+    run(relay.handle(content(turn_complete=True)))
+    assert relay.audio == []
+    assert [m["text"] for m in svc.conversations.messages(relay.conversation.id)].count(question) == 1
